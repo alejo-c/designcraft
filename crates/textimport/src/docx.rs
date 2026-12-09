@@ -23,7 +23,12 @@ fn capped_name(name: &str) -> String {
 }
 
 fn style_names(styles: &StyleSheet) -> HashMap<String, String> {
-    styles.styles.iter().map(|s| (s.id.clone(), capped_name(&s.name))).collect()
+    let name = |s: &craft_wordmodel::styles::Style| match (s.kind, s.name.as_str()) {
+        // Word's default paragraph font is "no character style": our [None].
+        (StyleKind::Character, "Default Paragraph Font") => NO_CHAR_STYLE.to_string(),
+        _ => capped_name(&s.name),
+    };
+    styles.styles.iter().map(|s| (s.id.clone(), name(s))).collect()
 }
 
 fn char_attrs(p: &WordCharProps) -> CharAttrs {
@@ -254,10 +259,6 @@ impl NumberingState {
 
         Some(a)
     }
-
-    fn reset_model_counter(&mut self) {
-        self.model_counter = ListCounter::default();
-    }
 }
 
 fn para_attrs(p: &WordParaProps) -> ParaAttrs {
@@ -291,7 +292,8 @@ fn style_records(styles: &StyleSheet) -> (Vec<ImportedStyle>, Vec<ImportedStyle>
         let based_on = style.based_on.as_ref().and_then(|id| names.get(id)).cloned();
         let mut para = para_attrs(&style.para);
         let mut char_values = char_attrs(&style.chr);
-        if based_on.is_none() {
+        // The document defaults sit under the paragraph style; a character style carries only its own run properties (#3272).
+        if based_on.is_none() && style.kind == StyleKind::Paragraph {
             let mut defaults = para_attrs(&styles.default_para);
             defaults.merge(&para);
             para = defaults;
@@ -369,13 +371,14 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
         Some(n) => Some(n),
         None => p.props.style.as_deref().and_then(|id| style_numbering(id, ctx.doc)),
     };
+    let model = ctx.numbering.model_counter.clone();
     let list_attrs = num_ref.and_then(|nr| ctx.numbering.next_para(nr, ctx.doc));
+    let listed = list_attrs.is_some();
+    // A paragraph outside a list leaves the model's count, as composition carries a list on past it.
     if let Some(la) = list_attrs {
         let direct = attrs;
         attrs = la;
         attrs.merge(&direct);
-    } else {
-        ctx.numbering.reset_model_counter();
     }
 
     st.format_paras(para_at..para_at, |fmt| *fmt = ParaFormat { style: style.clone(), para: attrs.clone(), ..Default::default() });
@@ -459,6 +462,28 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
         }
     }
     flush(st, &mut last_format, &mut chunk);
+    if listed {
+        // Word gives a list item one number past the breaks inside it. The story ends the paragraph
+        // at each break, so the parts after one carry on the item's text without a label.
+        let ends: Vec<usize> = st.text[para_at..]
+            .char_indices()
+            .map(|(i, c)| (para_at + i + c.len_utf8(), c))
+            .filter(|&(end, c)| designcraft_doc::is_break_char(c) && end < st.len())
+            .map(|(end, _)| end)
+            .collect();
+        for &end in ends.iter().rev() {
+            st.insert(end, "\n");
+            st.format_paras(end + 1..end + 1, |fmt| {
+                fmt.para.list_type = Some(ListType::None);
+                fmt.para.first_line_indent = Some(0.0);
+            });
+        }
+    }
+    if st.len() == para_at {
+        // Composition never numbers an empty paragraph, whether it stays empty or the next
+        // paragraph or a table takes its place: the model takes its number back.
+        ctx.numbering.model_counter = model;
+    }
 }
 
 fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], st: &mut Story) {
