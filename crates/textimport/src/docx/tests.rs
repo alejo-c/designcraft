@@ -385,7 +385,7 @@ fn lists_docx(numbering: &str, styles: &str, body: &[String]) -> Imported {
 }
 
 /// The label composition gives paragraph `i`: numbered paragraphs count per level on one
-/// counter that a paragraph outside a list restarts; bullets and empty paragraphs leave it.
+/// counter through the story; paragraphs outside a list, bullets and empty paragraphs leave it.
 fn label(st: &Story, i: usize) -> String {
     let mut counter = designcraft_doc::ListCounter::default();
     let mut label = String::new();
@@ -399,10 +399,7 @@ fn label(st: &Story, i: usize) -> String {
                 p.number_label_in(&counter)
             }
             ListType::Bullets => p.bullet_label(),
-            ListType::None => {
-                counter = designcraft_doc::ListCounter::default();
-                String::new()
-            }
+            ListType::None => String::new(),
         };
     }
     label
@@ -470,9 +467,9 @@ fn nested_levels_and_restarts() {
     let st = lists_docx(&numbering, "", &body).story;
     let start: Vec<Option<Option<u32>>> = st.paras.iter().map(|p| p.para.start_at).collect();
     // Word's numbers: 1, a, b, 1.b.I, 2, –, 3, 1 (own counter), 4 (shares numId 1's). The
-    // model numbers each level on its own, so only the paragraphs after the plain one need
-    // Start At.
-    assert_eq!(start, [None, None, None, None, None, None, Some(Some(3)), Some(Some(1)), Some(Some(4))]);
+    // model numbers each level on its own and carries on past the plain paragraph, as
+    // composition does, so only the restart and the return to numId 1's count need Start At.
+    assert_eq!(start, [None, None, None, None, None, None, None, Some(Some(1)), Some(Some(4))]);
     let levels: Vec<Option<u32>> = st.paras.iter().map(|p| p.para.list_level).collect();
     assert_eq!(levels, [Some(1), Some(2), Some(2), Some(3), Some(1), None, Some(1), Some(1), Some(1)]);
     assert_eq!(label(&st, 1), "a) ");
@@ -645,4 +642,37 @@ fn off_valued_toggles_stay_off() {
     assert_eq!(plain.capitalization, None, "no all-caps");
     let on = st.format_after(st.text.find("bold").unwrap()).clone().over;
     assert_eq!(on.font_style.as_deref(), Some("Bold"), "`on` is still on");
+}
+
+/// pandoc's styles: the theme font sits in the document defaults, Hyperlink is based on Body Text
+/// Char, which is based on Default Paragraph Font. Runs in those styles take the font and size of
+/// their paragraph; only the paragraph style takes the defaults (#3272).
+#[test]
+fn character_styles_do_not_take_the_document_defaults() {
+    let styles = format!(
+        r#"<w:styles {W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos"/><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>
+              <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+              <w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/></w:style>
+              <w:style w:type="character" w:styleId="BodyTextChar"><w:name w:val="Body Text Char"/><w:basedOn w:val="DefaultParagraphFont"/></w:style>
+              <w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="BodyTextChar"/><w:rPr><w:color w:val="4F81BD"/></w:rPr></w:style>
+              <w:style w:type="character" w:styleId="Mono"><w:name w:val="Mono"/><w:rPr><w:rFonts w:ascii="Courier"/></w:rPr></w:style>
+            </w:styles>"#
+    );
+    let document = format!(
+        r#"<w:document {W}><w:body><w:p><w:r><w:t xml:space="preserve">See </w:t></w:r>
+              <w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>link</w:t></w:r>
+              <w:r><w:rPr><w:rStyle w:val="Mono"/></w:rPr><w:t>code</w:t></w:r></w:p></w:body></w:document>"#
+    );
+    let i = import(&docx(&document, &styles, "")).unwrap();
+    let normal = i.para_styles.iter().find(|s| s.name == "Normal").unwrap();
+    assert!(normal.chars.font_family.is_some() && normal.chars.size.is_some(), "the paragraph style keeps the defaults");
+    for s in &i.char_styles {
+        assert_ne!(s.chars.font_family, normal.chars.font_family, "{} takes no default font", s.name);
+        assert_eq!(s.chars.size, None, "{} takes no default size", s.name);
+    }
+    assert_eq!(i.story.format_after(i.story.text.find("link").unwrap()).style, "Hyperlink");
+    assert!(i.char_styles.iter().all(|s| s.name != "Default Paragraph Font"), "Word's default paragraph font is our [None]");
+    assert!(i.char_styles.iter().any(|s| s.name == "Body Text Char"), "the styles between keep their chain");
+    let mono = i.char_styles.iter().find(|s| s.name == "Mono").unwrap();
+    assert!(mono.chars.font_family.is_some(), "a character style keeps its own font");
 }

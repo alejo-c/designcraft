@@ -3,6 +3,7 @@
 ## Pending
 
 - Verify Text Anchors deletion, cropped names, page/x/y ordering and bookmark navigation in the app.
+- Verify Find/Change focus, Enter, bidirectional wrapping and the docked search panel on custom in the app.
 
 ## Deferred / low priority
 

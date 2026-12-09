@@ -1,10 +1,10 @@
 # Text anchor panel
 
-- text_anchor_target, crates/ui-egui/src/panels/interactive.rs:152, resolves selected story text or the start of a selected frame's composed range and the initial name. Uses: TextSel, Cache.get, Item.text_frame. Used by: text_anchors.
-- text_anchors, crates/ui-egui/src/panels/interactive.rs:167, scrolls single-row destinations above a fixed add footer and opens the shared name dialog. Uses: anchor.list, bookmark.list, bookmark.add, bookmark.delete, anchor.delete, go_to_anchor, text_anchor_target, icons.button, Dialog.new. Used by: dock.panel_body.
-- scrolls_itself, crates/ui-egui/src/dock.rs:76, prevents outer scrolling around panels that keep their own fixed footers. Uses: panel ID. Used by: scrolled_body, PanelContent.body.
-- show, crates/ui-egui/src/dialogs.rs:3250, renders the textAnchor name dialog with initial editor focus and Enter/Escape actions. Uses: Dialog.fields, TextEdit, confirm, cancel. Used by: application UI, panel interaction tests.
-- confirm_part1, crates/ui-egui/src/dialogs.rs:4901, creates or renames a text anchor through commands, rejects a changed active document and retains command errors in the dialog. Uses: text.select, anchor.create, anchor.rename. Used by: confirm.
+- text_anchor_target, crates/ui-egui/src/panels/interactive.rs:541, resolves selected story text or the start of a selected frame's composed range and the initial name. Uses: TextSel, Cache.get, Item.text_frame. Used by: text_anchors.
+- text_anchors, crates/ui-egui/src/panels/interactive.rs:556, scrolls tree destinations above a fixed add footer and opens the shared name dialog. Uses: anchor.list, bookmark.list, bookmark.add, bookmark.delete, anchor.delete, go_to_anchor, text_anchor_target, icons.button, Dialog.new. Used by: dock.panel_body.
+- scrolls_itself, crates/ui-egui/src/dock.rs:86, prevents outer scrolling around panels that keep their own fixed footers. Uses: panel ID. Used by: scrolled_body, PanelContent.body.
+- text_anchor_dialog, crates/ui-egui/src/dialogs.rs:2113, renders the anchor name and cycle-filtered parent choices in the framework dialog. Uses: Dialog.fields, TextField, find_forms.picker, anchor_subtree_ids. Used by: framework.form.
+- confirm_part1, crates/ui-egui/src/dialogs.rs:2159, creates or renames a text anchor through commands, rejects a changed active document and retains command errors in the dialog. Uses: text.select, anchor.create, anchor.rename. Used by: confirm.
 
 # Integration constraints
 
