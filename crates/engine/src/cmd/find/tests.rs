@@ -58,6 +58,65 @@ fn scope_hit(s: &mut Session, p: &serde_json::Value, sid: designcraft_doc::Story
     assert_eq!((selected.story, selected.range(), selected.cell), (sid, a..b, None));
 }
 
+#[test]
+fn navigation_wraps_both_ways_inside_the_retained_selection() {
+    let (mut s, sid) = scope_session("red red | red");
+    scope_select(&mut s, sid, 0, 7);
+    let p = json!({"find": "red", "scope": "selection", "wrap": true});
+    let before = s.doc().unwrap().doc.clone();
+    let history = s.doc().unwrap().history.undo.len();
+    let first = s.execute("find.next", &p).unwrap();
+    let last = s.execute("find.next", &p).unwrap();
+    assert!(first["start"].as_u64() < last["start"].as_u64());
+    assert_eq!(s.execute("find.next", &p).unwrap(), first);
+    assert_eq!(s.execute("find.previous", &p).unwrap(), last);
+    assert_eq!(s.execute("find.previous", &p).unwrap(), first);
+    assert_eq!(s.execute("find.previous", &p).unwrap(), last);
+    assert_eq!(s.execute("find.next", &p).unwrap(), first);
+    assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+    assert_eq!(s.doc().unwrap().history.undo.len(), history);
+    assert_eq!(s.execute("find.find", &p).unwrap().as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn navigation_wraps_across_stories_and_searches_before_the_caret() {
+    let (mut s, sid) = scope_session("red");
+    let other = s.execute("frame.create", &json!({"rect": [180, 36, 100, 100], "content": "text", "text": "red"})).unwrap();
+    scope_select(&mut s, sid, 3, 3);
+    let p = json!({"find": "red", "wrap": true});
+    let last = s.execute("find.next", &p).unwrap();
+    assert_eq!(last["story"], other["story"]);
+    let first = s.execute("find.next", &p).unwrap();
+    assert_eq!(first["story"], sid.0);
+    assert_eq!(s.execute("find.previous", &p).unwrap(), last);
+    assert_eq!(s.execute("find.next", &p).unwrap(), first);
+    scope_select(&mut s, sid, 3, 3);
+    assert_eq!(s.execute("find.previous", &p).unwrap(), first);
+    let missing = json!({"find": "absent", "wrap": true});
+    assert!(s.execute("find.next", &missing).unwrap().is_null());
+    assert!(s.execute("find.previous", &missing).unwrap().is_null());
+}
+
+#[test]
+fn navigation_wraps_zero_width_matches_at_unicode_boundaries() {
+    let (mut s, sid) = scope_session("é🙂");
+    scope_select(&mut s, sid, 0, 0);
+    let p = json!({"find": "(?:)", "grep": true, "story": sid.0, "wrap": true});
+    let hits = s.execute("find.find", &p).unwrap();
+    let hits = hits.as_array().unwrap();
+    for hit in hits {
+        let next = s.execute("find.next", &p).unwrap();
+        assert_eq!((&next["start"], &next["end"]), (&hit["start"], &hit["end"]));
+    }
+    let first = s.execute("find.next", &p).unwrap();
+    assert_eq!(first["start"], hits.first().unwrap()["start"]);
+    for hit in hits.iter().rev() {
+        let previous = s.execute("find.previous", &p).unwrap();
+        assert_eq!((&previous["start"], &previous["end"]), (&hit["start"], &hit["end"]));
+    }
+    assert_eq!(s.execute("find.next", &p).unwrap()["start"], hits[1]["start"]);
+}
+
 fn assert_document_change_scenarios() {
     for (texts, first, explicit, grep, expected, count) in [
         (vec!["red red", "red"], Some(true), false, false, vec!["blue red", "red"], 1),
@@ -653,6 +712,23 @@ fn child_scope_session(note: bool, child: &str) -> (Session, designcraft_doc::St
     }
     let selected = s.doc().unwrap().selection.text.unwrap();
     (s, sid, selected)
+}
+
+#[test]
+fn navigation_wraps_between_story_text_and_cells_or_footnotes() {
+    for note in [false, true] {
+        let (mut s, sid, child) = child_scope_session(note, "red");
+        scope_select(&mut s, sid, 0, 0);
+        let p = json!({"find": "red", "wrap": true});
+        let first = s.execute("find.next", &p).unwrap();
+        assert!(first.get("cell").is_none());
+        let last = s.execute("find.next", &p).unwrap();
+        assert_eq!(s.doc().unwrap().selection.text.unwrap().cell, child.cell);
+        assert_ne!(last, first);
+        assert_eq!(s.execute("find.next", &p).unwrap(), first);
+        assert_eq!(s.execute("find.previous", &p).unwrap(), last);
+        assert_eq!(s.execute("find.previous", &p).unwrap(), first);
+    }
 }
 
 /// Child-story scopes are rejected by every find command, leaving the document untouched.

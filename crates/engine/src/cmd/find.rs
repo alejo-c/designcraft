@@ -61,18 +61,20 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(query "find.find", "Find", ["Edit", "Find/Change"], None,
-            "{find, grep?: bool, caseSensitive?: bool, wholeWord?: bool, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} → matches [{story, start, end, text, cell?: {table, row, col}}] (document scope also searches table cells and footnotes; start/end then index the cell's or footnote's text; a footnote match has cell {table: 18446744073709551615, row: footnote id, col: 0})",
+            "{find, grep?: bool, caseSensitive?: bool, wholeWord?: bool, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), wrap?|change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (one request serves all Find/Change commands)} → matches [{story, start, end, text, cell?: {table, row, col}}] (document scope also searches table cells and footnotes; start/end then index the cell's or footnote's text; a footnote match has cell {table: 18446744073709551615, row: footnote id, col: 0})",
             has_doc, find),
         cmd!(
             "find.change",
             "Change All",
             ["Edit", "Find/Change"],
             None,
-            "{find, change, grep?, caseSensitive?, wholeWord?, scope?, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs} → {count} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
+            "{find, change, grep?, caseSensitive?, wholeWord?, scope?, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs, wrap?: ignored (one request serves all Find/Change commands)} → {count} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
             has_doc,
             change
         ),
-        cmd!(noundo "find.next", "Find Next", ["Edit"], Some("Cmd+Alt+F"), "{find, grep?, caseSensitive?, wholeWord?, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} — Selection starts at its original beginning; later calls advance within the scope", has_doc, find_next),
+        cmd!(noundo "find.next", "Find Next", ["Edit"], Some("Cmd+Alt+F"), "{find, grep?, caseSensitive?, wholeWord?, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), wrap?: bool (default false; continue at the first match after the last), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all Find/Change commands)} — Selection starts at its original beginning; later calls advance within the scope", has_doc, find_next),
+        cmd!(noundo "find.previous", "Find Previous", ["Edit"], None,
+            "{find, grep?, caseSensitive?, wholeWord?, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?}, wrap?: bool (default false; continue at the last match before the first), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored} → {story, start, end, cell?} or null — select the previous match in the retained search scope", has_doc, find_previous),
     ]
 }
 
@@ -751,7 +753,19 @@ fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
     let mut context = scope(s, p)?;
     let st = s.doc()?;
     let mut hit = None;
-    while let Some((sid, cell, r)) = context.order.get(context.target).and_then(|i| context.targets.get(*i)).cloned() {
+    let mut wrapped = false;
+    loop {
+        let Some((sid, cell, r)) = context.order.get(context.target).and_then(|i| context.targets.get(*i)).cloned() else {
+            if !wrapped && bool_or(p, "wrap", false) && !context.targets.is_empty() {
+                wrapped = true;
+                context.order = (0..context.targets.len()).collect();
+                context.target = 0;
+                context.offset = context.targets[0].2.start;
+                context.last_match_end = None;
+                continue;
+            }
+            break;
+        };
         let text = target_text(&st.doc, sid, cell, &r)?;
         let from = context.offset.checked_sub(r.start).ok_or_else(|| bad("find", "invalid search cursor"))?;
         if text.get(from..).is_none() {
@@ -776,11 +790,58 @@ fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
         }
         context.advance_target();
     }
+    select_find_hit(s, context, hit)
+}
+
+fn find_previous(s: &mut Session, p: &Value) -> Result<Value> {
+    let re = search(p)?;
+    let st = s.doc()?;
+    re.check(&st.doc.styles)?;
+    let mut context = scope(s, p)?;
+    let caret = st.selection.text;
+    let current = caret.and_then(|t| {
+        context.targets.iter().position(|(sid, cell, r)| *sid == t.story && *cell == t.cell && r.start <= t.range().start && t.range().start <= r.end)
+    });
+    let mut hit = None;
+    for wrapped in [false, true] {
+        if wrapped && !bool_or(p, "wrap", false) {
+            break;
+        }
+        for i in (0..context.targets.len()).rev() {
+            if !wrapped && current.is_some_and(|at| i > at) {
+                continue;
+            }
+            let (sid, cell, r) = context.targets[i].clone();
+            let text = target_text(&st.doc, sid, cell, &r)?;
+            let matches = re.find_all(&st.doc, sid, cell, &r, text, usize::MAX)?;
+            if let Some(m) = matches.into_iter().rev().find(|m| {
+                wrapped || current != Some(i) || caret.is_none_or(|t| r.start + m.end <= t.range().start && r.start + m.start < t.range().start)
+            }) {
+                let (a, b) = (r.start + m.start, r.start + m.end);
+                context.order = (0..context.targets.len()).collect();
+                context.target = i;
+                context.offset = b;
+                context.last_match_end = Some(b);
+                if m.is_empty() {
+                    context.advance_empty(text, m.end, b);
+                }
+                hit = Some((sid, cell, a, b));
+                break;
+            }
+        }
+        if hit.is_some() {
+            break;
+        }
+    }
+    select_find_hit(s, context, hit)
+}
+
+fn select_find_hit(s: &mut Session, mut context: FindContext, hit: Option<(StoryId, Option<CellAddr>, usize, usize)>) -> Result<Value> {
     let Some((sid, cell, a, b)) = hit else {
         s.find_context = Some(context);
         return Ok(Value::Null);
     };
-    let frame = st.doc.story(sid).and_then(|x| x.frames.first().copied());
+    let frame = s.doc()?.doc.story(sid).and_then(|x| x.frames.first().copied());
     let cell_json = cell.map(|c| json!({"table": c.table, "row": c.row, "col": c.col}));
     let stm = s.doc_mut()?;
     stm.selection = Selection::text(TextSel { story: sid, anchor: a, focus: b, frame, cell });

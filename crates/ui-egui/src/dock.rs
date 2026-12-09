@@ -9,6 +9,7 @@ pub const DOCK_TABS: &[(&str, &str, &str)] =
 
 /// (id, label, icon) of the other dock panels, which start in the iconic column.
 pub const ICON_PANELS: &[(&str, &str, &str)] = &[
+    ("findChange", "Find/Change", "search"),
     ("stroke", "Stroke", "panel-stroke"),
     ("swatches", "Swatches", "panel-swatches"),
     ("color", "Color", "panel-color"),
@@ -88,6 +89,7 @@ pub fn scrolls_itself(id: &str) -> bool {
 /// The contents of an icon-column panel.
 pub fn panel_body(app: &mut DesignApp, ui: &mut egui::Ui, id: &str) {
     match id {
+        "findChange" => crate::dialogs::find_forms::panel(app, ui),
         "properties" => panels::properties::show(app, ui),
         crate::story_editor::PANEL => crate::story_editor::body(app, ui),
         "pages" => panels::pages::show(app, ui),

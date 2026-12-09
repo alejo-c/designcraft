@@ -31,6 +31,15 @@ pub fn activate(app: &mut DesignApp, id: &str, params: &Value) {
 }
 
 fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
+    if params.is_null() && matches!(id, "find.next" | "find.previous") {
+        let draft = app.ui.dialog.as_ref().filter(|d| d.id == "findChange").or(app.ui.find_panel.as_ref());
+        if let Some(draft) = draft.filter(|d| !d.b("objectMode")) {
+            let mut params = crate::dialogs::find_change_params(draft);
+            params["wrap"] = json!(true);
+            let _ = app.run(id, params);
+            return;
+        }
+    }
     // Object › Effects › Drop Shadow… (and its shortcut): the Effects dialog on that page.
     if params.is_null()
         && let Some(page) = crate::effects_dialog::page_of_command(id)

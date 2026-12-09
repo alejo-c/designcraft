@@ -277,8 +277,8 @@ fn find_scope_form_explicit_story_ignored_scope_preserves_grep_cursor() {
                 assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), format!("{} match(es)", hits.len()));
             }
             scope_click(&mut app, &ctx, screen, "Find Next");
-            assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), "No matches");
-            // An ignored scope change must not revive an exhausted endpoint either.
+            assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), "Found");
+            scope_selected(&app, sid, hits[0].0, hits[0].1);
             let before = app.session.doc().unwrap().clone();
             let cur = app.ui.dialog.as_ref().unwrap().s("scope");
             let next = if cur == "selection" { "document" } else { "selection" };
@@ -288,9 +288,13 @@ fn find_scope_form_explicit_story_ignored_scope_preserves_grep_cursor() {
             } else {
                 scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "scope", "value": next}));
             }
-            scope_click(&mut app, &ctx, screen, "Find Next");
-            assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), "No matches");
             scope_state_unchanged(&app, &before);
+            scope_click(&mut app, &ctx, screen, "Find Next");
+            assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), "Found");
+            let (a, b) = hits[1 % hits.len()];
+            scope_selected(&app, sid, a, b);
+            assert!(std::sync::Arc::ptr_eq(&before.doc, &app.session.doc().unwrap().doc));
+            assert_eq!(app.session.doc().unwrap().history.undo.len(), before.history.undo.len());
             scope_click(&mut app, &ctx, screen, "Change All");
             assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), format!("{} replacement(s) made", hits.len()));
             assert_eq!(app.session.doc().unwrap().doc.story(sid).unwrap().text, changed);
@@ -604,7 +608,8 @@ fn find_scope_form_buttons_retain_nonempty_hits_and_change_all() {
     scope_click(&mut app, &ctx, screen, "Find Next");
     scope_selected(&app, sid, 4, 7);
     scope_click(&mut app, &ctx, screen, "Find Next");
-    assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), "No matches");
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), "Found");
+    scope_selected(&app, sid, 0, 3);
     scope_click(&mut app, &ctx, screen, "Count");
     assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), "2 match(es)");
     assert_eq!(app.session.doc().unwrap().history.undo.len(), history);

@@ -153,3 +153,31 @@ covers checking the sampled and redefined settings in the styles tutorial (2:45 
 
 Double-clicking a section triangle in the Pages panel opens Numbering & Section Options for
 that section’s first page. It leaves parent-page editing and does not edit section data until confirmed.
+
+## Find/Change navigation and panel
+
+- Opening the dialog focuses Find what. Enter in that field runs Find Next and leaves the dialog open.
+- Find Next and Find Previous wrap within the retained Document, Story, Selection or explicit-story domain.
+- Window offers Find/Change as a dockable panel with the existing search icon. Its form includes text, GREP, object and format controls.
+- Search actions announce their translated result through the polite live region. Tab leaves the Find field for Change to.
+- Automation commands find.next and find.previous accept wrap: true. Their default remains a finite search; find.find and find.change ignore wrap so a request can serve every search action.
+- Navigation tests cover retained selection bounds, story transitions, cells, footnotes and Unicode zero-width matches. Keyboard tests inspect focus and drive Enter, Tab and Escape; panel tests exercise navigation and replacement. Native and browser verification remains necessary.
+
+## Find/Change source locations
+
+- crates/engine/src/cmd/find.rs:750, find_next advances and optionally wraps. Uses: scope, Search.find_at, select_find_hit. Used by: find.next.
+- crates/engine/src/cmd/find.rs:796, find_previous searches backward and optionally wraps. Uses: scope, Search.find_all, select_find_hit. Used by: find.previous.
+- crates/engine/src/cmd/find.rs:839, select_find_hit publishes the match and acknowledges selection. Used by: find_next, find_previous.
+- crates/ui-egui/src/dialogs/find_forms.rs:185, text_page handles focus, Enter and search actions. Uses: registered find commands. Used by: FIND_CHANGE and panel.
+- crates/ui-egui/src/dialogs/find_forms.rs:104, panel retains its draft in UiState.find_panel. Used by: dock.panel_body.
+- Registry and placement: dock.ICON_PANELS, panel_docking.ICON_GROUPS and menus/tables.rs Window entries register findChange with the search icon.
+
+## Find/Change verification
+
+- Cargo check completed for designcraft-engine and designcraft-ui-egui with workspace, dependency and optional-font warnings.
+- Cargo fmt --check and cargo clippy --all-targets -- -D warnings passed for both changed crates.
+- Cargo xtask layers, assets, wasm and parity passed.
+- Engine unit tests, retained search-domain tests, focus and Enter navigation, live announcements, panel replacement, and real dock-icon reopening passed.
+- Full test suites are not clean. The parallel engine integration binary fails close_retention.closing_another_document_keeps_open_history_and_cache on both this branch and main snapshot 474a41b79; its isolated baseline run passes.
+- UI failures include missing Arabic and CJK glyphs and unavailable DejaVu Sans fixtures. The format-settings glyph failure and remaining menu glyph failures reproduce on that main snapshot. No tests were disabled or weakened to bypass these failures.
+- Full logs were saved under /tmp/designcraft-find-*.log and read through filtered diagnostics. Native and browser verification is pending.

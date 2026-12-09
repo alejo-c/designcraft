@@ -178,7 +178,7 @@ const ICON_GROUPS: &[&[&str]] = &[
     &["characterStyles", "paragraphStyles"],
     &["objectStyles"],
     &["character", "paragraph", "typography"],
-    &["glyphs", "story"],
+    &["glyphs", "story", "findChange"],
     &["table"],
     &["textWrap"],
     &["align", "pathfinder"],

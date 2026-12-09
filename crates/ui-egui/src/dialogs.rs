@@ -106,6 +106,8 @@ pub struct Dialog {
     /// Whether `fields["status"]` holds a new refusal to announce once through the polite live region.
     #[serde(skip)]
     pub(crate) announce_status: bool,
+    #[serde(skip)]
+    pub(crate) focus_find: bool,
     /// The document identity and page order when Move Pages… opened, so confirming after switching
     /// documents or reordering pages rejects cleanly without touching another target.
     #[serde(skip)]
@@ -195,6 +197,7 @@ impl Dialog {
             contents: None,
             document: None,
             announce_status: false,
+            focus_find: id == "findChange",
             move_pages_source: None,
         }
     }
@@ -2024,7 +2027,7 @@ pub fn cancel(app: &mut DesignApp) {
     }
 }
 
-fn find_change_params(d: &Dialog) -> Value {
+pub(crate) fn find_change_params(d: &Dialog) -> Value {
     let mut p = json!({
         "find": d.s("find"), "change": d.s("change"), "grep": d.b("grep"),
         "caseSensitive": d.b("caseSensitive"), "wholeWord": d.b("wholeWord"), "scope": d.s("scope"),

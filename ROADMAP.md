@@ -978,3 +978,4 @@ The shared craft-installer UI preserves this revision's install options and prov
 - PDF reader infrastructure: pinned shared parsing/rasterization, transformed page-box geometry and explicit failures for known incomplete layered-PDF exports. Application ownership and parity targets are unchanged.
 
 - Format reuse: HTML data URIs and file serialization use craft-mime Base64 encoding; existing decoder policies and document budgets remain unchanged.
+- Find/Change: autofocus, Enter for Find Next, bidirectional wrapping, and a dockable search panel in Window.

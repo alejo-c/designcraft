@@ -422,6 +422,8 @@ pub struct UiState {
     #[serde(skip)]
     pub dialog: Option<dialogs::Dialog>,
     #[serde(skip)]
+    pub(crate) find_panel: Option<dialogs::Dialog>,
+    #[serde(skip)]
     pub palette: Option<String>,
     #[serde(skip)]
     pub flyout: Option<usize>,
@@ -539,6 +541,7 @@ impl Default for UiState {
             pending_urls: Vec::new(),
             status: String::new(),
             dialog: None,
+            find_panel: None,
             palette: None,
             flyout: None,
             tabs_panel: Default::default(),

@@ -19,13 +19,15 @@ use craft_ui_widgets::form::{Field, FieldGroup, Help};
 use craft_ui_widgets::layout_components::{Row, Stack};
 use craft_ui_widgets::pickers::Select;
 use craft_ui_widgets::primitives::IconSpec;
+use craft_ui_widgets::runtime::focus::{self, FocusTarget, Initial};
 use craft_ui_widgets::runtime::overlay::Backdrop;
 use craft_ui_widgets::style::{SurfaceKind, TypeRole};
+use craft_ui_widgets::text::TextField;
 use egui::Ui;
 use serde_json::{Map, Value, json};
 
 /// Find/Change.
-pub(crate) const FIND_CHANGE: Form = Form::new(find_change);
+pub(crate) const FIND_CHANGE: Form = Form::new(find_change).initial_focus(Initial::Keep);
 /// Find/Replace Font.
 pub(crate) const FIND_FONT: Form = Form::new(find_font);
 /// User Dictionary.
@@ -97,6 +99,14 @@ fn find_change(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
         }
     });
     None
+}
+
+pub(crate) fn panel(app: &mut DesignApp, ui: &mut Ui) {
+    let mut draft = app.ui.find_panel.take().unwrap_or_else(|| Dialog::new("findChange", json!({})));
+    Stack::new().id_salt("find_change_panel").fill_width().enabled(app.session.active().is_some()).show(ui, |ui, _| {
+        find_change(app, ui, &mut draft);
+    });
+    app.ui.find_panel = Some(draft);
 }
 
 /// Find/Change › Object: objects by fill and kind; change their fill.
@@ -181,6 +191,7 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         .collect();
     let find_help = find_formatted.then(|| tr("With a Find Format, only text that has it is found; with nothing in Find what, all text that has it"));
     let change_help = change_formatted.then(|| tr("With a Change Format and nothing in Change to, the found text stays and is only formatted"));
+    let mut submitted = false;
     FieldGroup::new(tr("Find/Change")).id_salt("find_text").show(ui, |ui, _| {
         for (caption, key, help) in [("Find what:", "find", &find_help), ("Change to:", "change", &change_help)] {
             let mut f = Field::new(tr(caption)).id_salt(("find_field", key));
@@ -188,7 +199,18 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
                 f = f.help(Help::Text(help.clone().into()));
             }
             f.show(ui, |ui, _| {
-                text(ui, d, key, &tr(caption), true);
+                if key == "find" {
+                    let out = TextField::new(tr(caption), Bind::given(d.s(key))).id_salt("find_query").limit(None::<usize>).submits().show(ui);
+                    if let Some(value) = out.events.landed() {
+                        d.fields.insert(key.into(), json!(value));
+                    }
+                    if d.focus_find && focus::request(ui.ctx(), FocusTarget::Id(out.response.id)) {
+                        d.focus_find = false;
+                    }
+                    submitted = out.submitted;
+                } else {
+                    text(ui, d, key, &tr(caption), true);
+                }
             });
         }
         field(ui, &tr("Search:"), "scope", |ui| {
@@ -199,13 +221,14 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
             }
         });
     });
-    Row::new().id_salt("find_options").show(ui, |ui, _| {
+    Row::new().id_salt("find_options").wrap(true).show(ui, |ui, _| {
         super::frame_forms::check(ui, d, "caseSensitive", &tr("Case sensitive"), true);
         super::frame_forms::check(ui, d, "wholeWord", &tr("Whole word"), true);
     });
     format_box(ui, d, lang, true);
     format_box(ui, d, lang, false);
-    let params = super::find_change_params(d);
+    let mut params = super::find_change_params(d);
+    params["wrap"] = json!(true);
     // Change and Change/Find act on the text Find Next found.
     let mut found = params.clone();
     found["found"] = json!(true);
@@ -221,9 +244,13 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         Err(e) => e,
     };
     let mut status = None;
-    Row::new().id_salt("find_actions").show(ui, |ui, _| {
-        if Button::new(tr("Find Next")).id_salt("find_next").show(ui).clicked() {
+    Row::new().id_salt("find_actions").wrap(true).fill_width().show(ui, |ui, _| {
+        if Button::new(tr("Find Next")).id_salt("find_next").show(ui).clicked() || submitted {
             let r = app.run("find.next", params.clone());
+            status = Some(next_status(r));
+        }
+        if Button::new(tr("Find Previous")).id_salt("find_previous").show(ui).clicked() {
+            let r = app.run("find.previous", params.clone());
             status = Some(next_status(r));
         }
         if Button::new(tr("Change")).id_salt("find_change").enabled(selected).show(ui).clicked() {
@@ -247,6 +274,7 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         }
     });
     if let Some(status) = status {
+        craft_ui_widgets::contract::announce(ui.ctx(), find_change_status(lang, &status), craft_ui_widgets::contract::Politeness::Polite);
         d.fields.insert("status".into(), json!(status));
     }
     let status = d.s("status");
@@ -330,6 +358,7 @@ fn format_settings(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
         contents: None,
         document: None,
         announce_status: false,
+        focus_find: false,
         move_pages_source: None,
     };
     if fd.s("section").is_empty() {
@@ -600,6 +629,93 @@ mod tests {
         let mut app = kit::app(1, false);
         app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "Hello world"})).unwrap();
         app
+    }
+
+    #[test]
+    fn find_opens_focused_and_enter_navigates_without_changing_text() {
+        let mut app = kit::app(1, false);
+        app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "red red"})).unwrap();
+        let before = app.session.doc().unwrap().doc.clone();
+        let history = app.session.doc().unwrap().history.undo.len();
+        let mut h = open(app, "findChange", json!({}));
+        assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").is_focused());
+        kit::event(&mut h, egui::Event::Text("red".to_owned()));
+        let _ = craft_ui::runtime::frame::take_output(&h.ctx);
+        let mut announced = Vec::new();
+        for pressed in [true, false] {
+            kit::event(&mut h, egui::Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+            announced.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        }
+        for _ in 0..3 {
+            kit::steps(&mut h, 1);
+            announced.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        }
+        assert_eq!(announced, vec!["Found".to_owned()]);
+        assert!(h.state().ui.dialog.is_some());
+        assert_eq!(kit::draft(&h).s("status"), "Found");
+        assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").is_focused());
+        let first = h.state().session.doc().unwrap().selection.text.unwrap().range();
+        kit::key(&mut h, Key::Enter, Modifiers::NONE);
+        let last = h.state().session.doc().unwrap().selection.text.unwrap().range();
+        assert!(first.start < last.start);
+        kit::key(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(h.state().session.doc().unwrap().selection.text.unwrap().range(), first);
+        kit::click(&mut h, BUTTON, "Find Previous", 0);
+        assert_eq!(h.state().session.doc().unwrap().selection.text.unwrap().range(), last);
+        assert!(std::sync::Arc::ptr_eq(&before, &h.state().session.doc().unwrap().doc));
+        assert_eq!(h.state().session.doc().unwrap().history.undo.len(), history);
+        kit::click(&mut h, &[Role::TextInput], "Find what:", 0);
+        kit::key(&mut h, Key::Tab, Modifiers::NONE);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Change to:").is_focused());
+        kit::key(&mut h, Key::Escape, Modifiers::NONE);
+        assert!(h.state().ui.dialog.is_none());
+    }
+
+    #[test]
+    fn find_panel_navigates_and_changes_text_without_opening_a_dialog() {
+        let mut app = kit::app(1, false);
+        let frame = app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "red red"})).unwrap();
+        app.run("window.panel", json!({"panel": "findChange"})).unwrap();
+        assert!(crate::panel_docking::showing(&app, "findChange"));
+        let mut h = kit::panel_harness(app, egui::vec2(320.0, 900.0), panel);
+        kit::type_into(&mut h, "Find what:", 0, "red");
+        kit::key(&mut h, Key::Enter, Modifiers::NONE);
+        let first = h.state().session.doc().unwrap().selection.text.unwrap().range();
+        kit::click(&mut h, BUTTON, "Find Previous", 0);
+        let last = h.state().session.doc().unwrap().selection.text.unwrap().range();
+        assert!(first.start < last.start);
+        kit::click(&mut h, BUTTON, "Find Next", 0);
+        assert_eq!(h.state().session.doc().unwrap().selection.text.unwrap().range(), first);
+        crate::menus::activate(h.state_mut(), "find.previous", &Value::Null);
+        assert_eq!(h.state().session.doc().unwrap().selection.text.unwrap().range(), last);
+        crate::menus::activate(h.state_mut(), "find.next", &Value::Null);
+        assert_eq!(h.state().session.doc().unwrap().selection.text.unwrap().range(), first);
+        kit::type_into(&mut h, "Change to:", 0, "blue");
+        kit::click(&mut h, BUTTON, "Change All", 0);
+        assert_eq!(h.state().session.doc().unwrap().doc.story(designcraft_doc::StoryId(frame["story"].as_u64().unwrap())).unwrap().text, "blue blue");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(h.state().ui.find_panel.as_ref().unwrap().s("find"), "red");
+    }
+
+    #[test]
+    fn search_icon_opens_the_docked_find_panel_and_retains_the_query() {
+        let mut app = kit::app(1, false);
+        app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "red red"})).unwrap();
+        let mut h = kit::panel_harness(app, egui::vec2(1280.0, 900.0), crate::panel_docking::show);
+        kit::click(&mut h, BUTTON, "Find/Change", 0);
+        kit::steps(&mut h, 4);
+        assert!(crate::panel_docking::showing(h.state(), "findChange"));
+        kit::type_into(&mut h, "Find what:", 0, "red");
+        kit::key(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(h.state().ui.find_panel.as_ref().unwrap().s("status"), "Found");
+        assert!(h.state().session.doc().unwrap().selection.text.is_some());
+        assert!(h.state().ui.dialog.is_none());
+        h.state_mut().run("window.panel", json!({"panel": "findChange"})).unwrap();
+        kit::steps(&mut h, 12);
+        h.state_mut().run("window.panel", json!({"panel": "findChange"})).unwrap();
+        kit::steps(&mut h, 4);
+        assert_eq!(h.state().ui.find_panel.as_ref().unwrap().s("find"), "red");
+        assert!(h.get_by_role_and_label(Role::TextInput, "Find what:").rect().is_positive());
     }
 
     /// Regression: Find/Change in the framework host runs the same find and change commands as the native window, and its
