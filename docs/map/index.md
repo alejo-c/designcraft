@@ -6,6 +6,11 @@
 - Canvas caret and inverse selection cache, docs/canvas-map.md.
 - Interactive framework controls and custom destination choices, docs/interactive-panels.md.
 
+# UI startup scale symbols
+
+- DesignApp.root_env, crates/ui-egui/src/app/input.rs:25, supplies the saved UI scale with the same bounds as UI setup. Uses: RootEnv.scale, Scale.new. Used by: frame_input and raw_input_hook.
+- host_frames_preserve_the_saved_ui_scale, crates/ui-egui/src/tests.rs:2032, drives startup and preference changes through real host frame ordering. Uses: install_framework, run_host_frame. Used by: UI regression tests.
+
 # Merge integration symbols
 
 - Document.ancestor_groups, crates/doc/src/edit.rs:225, follows the persistent top-level item list and nested group children. Uses: ItemList.get, Item.children. Used by: group selection tools.

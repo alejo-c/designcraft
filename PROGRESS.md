@@ -10,3 +10,4 @@
 - PDF text anchor links and anchored bookmarks target the anchor line; page destinations stay pages.
 - PDF text anchor bookmarks sort by composed page/x/y; hierarchy, legacy page positions and saved bookmark order are preserved.
 - Merged Find/Change into custom, preserving anchor trees, hyperlink choices, group editing, repeated replacement and XDG logs.
+- UI startup scale: synchronized the framework with saved scaling and added a host-frame regression.

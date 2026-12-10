@@ -2027,6 +2027,24 @@ fn run_host_frame(app: &mut DesignApp, ctx: &egui::Context, mut raw: egui::RawIn
     .clear();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn host_frames_preserve_the_saved_ui_scale() {
+    let mut app = DesignApp::new_for_panel_tests(Session::new(), Services::default());
+    app.ui.language = "en".into();
+    let ctx = egui::Context::default();
+    app.install_framework(&ctx);
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    for scale in [1.1, 1.5] {
+        app.ui.ui_scale = scale;
+        for _ in 0..4 {
+            let raw = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+            run_host_frame(&mut app, &ctx, raw);
+            assert!((ctx.zoom_factor() - scale).abs() < f32::EPSILON, "the runtime must preserve the app's UI scale across frames");
+        }
+    }
+}
+
 /// A native Revert runs only after the injected press/release settles; pointer state and user clipboard provenance are preserved.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

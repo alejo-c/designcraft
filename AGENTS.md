@@ -84,6 +84,10 @@ Checks for the crates you changed: `cargo test -p <crate>`, `cargo clippy -p <cr
 - PDF text anchor bookmarks follow the same composed page/x/y order within each sibling list. Preserve hierarchy and legacy page bookmark positions.
 - Panel deletion removes the anchor and linked bookmarks together with undo; hyperlinks and cross-references still protect their destination.
 
+## UI startup scale
+
+- The craft UI runtime applies RootEnv.scale before each frame. Keep it synchronized with the clamped UI scale preference; its default overrides nondefault saved scales and causes repeated layout shifts.
+
 ## Shared libraries
 Paths and conventions:
 

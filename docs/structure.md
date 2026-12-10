@@ -9,6 +9,7 @@
 - crates/pdf/src/tests.rs: PDF export regressions, including parsed bookmark outline order.
 - crates/ui-egui/src/panels/: application panels, including Text Anchors and Bookmarks.
 - crates/ui-egui/src/dialogs/find_forms.rs: shared Find/Change dialog and docked search panel.
+- crates/ui-egui/src/app/input.rs: host frame input and framework environment, including saved UI scale.
 - docs/: detailed documentation; brand, images, user and map subdirectories.
 - docs/map/: symbol map index and bookmark domain.
 - docs/text-based-anchors-and-bookmarks.md: external integration contract for text destinations and bookmarks.
