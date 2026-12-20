@@ -1,5 +1,6 @@
 use super::caret;
 use super::frames::{item_canvas_xf, layer_color, path_screen};
+use super::hidden_marks::ScreenMark;
 use super::render::{display_key, screen_options};
 use super::{Affine, CanvasLayout, Color32, DesignApp, Document, Point, Pos2, Rect, Stroke, Xf, compose, pos2};
 use crate::{ScreenMode, theme::Tokens};
@@ -15,7 +16,7 @@ pub(super) fn draw_text_selection(
 ) {
     let cs = app.session.cache.get(doc, ts.story, None);
     let range = ts.range();
-    let tint = Color32::from_rgba_unmultiplied(80, 140, 255, 110);
+    let tint = super::marks::TEXT_SELECTION;
     // Selected table cells: tint every selected cell.
     if let Some(sel) = cells.filter(|c| c.story == ts.story) {
         let selected = doc.story(sel.story).and_then(|s| s.tables.get(&sel.table)).map(|t| t.selected_owners(sel.range)).unwrap_or_default();
@@ -30,7 +31,7 @@ pub(super) fn draw_text_selection(
                         xf.to_screen(m * Point::new(c.rect.x1, c.rect.y1)),
                         xf.to_screen(m * Point::new(c.rect.x0, c.rect.y1)),
                     ];
-                    painter.add(egui::Shape::convex_polygon(q.to_vec(), Color32::from_rgba_unmultiplied(80, 140, 255, 90), Stroke::NONE));
+                    painter.add(egui::Shape::convex_polygon(q.to_vec(), super::marks::CELL_SELECTION, Stroke::NONE));
                 }
             }
         }
@@ -93,7 +94,7 @@ pub(super) fn draw_text_selection(
         draw_inverse_highlight(app, painter, xf, doc, layout, ts.story, &runs);
     }
     if ts.is_caret()
-        && let Some((fi, x, bl, asc, desc)) = compose::caret(&cs, ts.focus)
+        && let Some((fi, x, bl, asc, desc)) = compose::caret_held(&cs, ts.focus, app.session.line_end_held(ts))
         && let Some(ft) = cs.frames.get(fi)
         && let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame))
     {
@@ -145,7 +146,7 @@ fn draw_cell_selection(
             let Some((s, e, past)) = line_highlight_span(l, &range) else { continue };
             for q in compose::highlight_quads(l, s, e, past) {
                 let poly = q.map(|p| xf.to_screen(m * p));
-                painter.add(egui::Shape::convex_polygon(poly.to_vec(), Color32::from_rgba_unmultiplied(80, 140, 255, 110), Stroke::NONE));
+                painter.add(egui::Shape::convex_polygon(poly.to_vec(), super::marks::TEXT_SELECTION, Stroke::NONE));
             }
         }
     }
@@ -257,24 +258,27 @@ fn draw_inverse_highlight(
             for (m, quads) in runs {
                 for q in quads {
                     let poly = q.map(|p| to_screen(*m, p));
-                    painter.add(egui::Shape::convex_polygon(poly.to_vec(), PLAIN_HIGHLIGHT, Stroke::NONE));
+                    painter.add(egui::Shape::convex_polygon(poly.to_vec(), super::marks::PLAIN_HIGHLIGHT, Stroke::NONE));
                 }
             }
         }
         return;
     }
     let at = from_canvas.as_ref().map(|(x, y, _)| (*x, *y));
+    // Without the canvas's pixels (`at` is None) a clipped viewport can stay fixed while its
+    // canvas-to-texture transform changes, so the transform keys the highlight there; with them,
+    // `at` follows the scroll and the transform's sub-pixel noise must not defeat the reuse.
+    let view = xf.affine(ppp as f64, bbox.min);
     let key = egui::Id::unique(("inverse_sel", st.uid, st.revision, st.editing_parents, std::sync::Arc::as_ptr(&st.doc) as usize, story.0))
         .with(&display)
         .with((runs.iter().map(|r| r.1.len()).sum::<usize>(), w, h, preview))
         .with((at, app.canvas.pixels_generation, xf.zoom.to_bits(), xf.rot, st.selection.text.map(|t| (t.anchor, t.focus))))
-        .with(at.is_none().then(|| xf.affine(ppp as f64, bbox.min).as_coeffs().map(|c| (c + 0.0).to_bits())));
-    let cache_id = egui::Id::unique(("inverse_sel_tex", app.pane));
+        .with(at.is_none().then(|| view.as_coeffs().map(|coefficient| (coefficient + 0.0).to_bits())));
+    let cache_id = inverse_selection_texture_id(app);
     let cached: Option<(egui::Id, egui::TextureHandle)> = ctx.data(|d| d.get_temp(cache_id));
     let tex = match cached {
         Some((k, t)) if k == key => t,
         _ => {
-            let view = xf.affine(ppp as f64, bbox.min);
             // How much of each pixel the highlight covers.
             let mut rc = vello_cpu::RenderContext::new_with(w as u16, h as u16, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
             rc.set_paint(peniko::Color::from_rgba8(255, 255, 255, 255));
@@ -330,8 +334,10 @@ fn draw_inverse_highlight(
     }
 }
 
-/// The highlight where the inverse of what lies under it isn't at hand.
-pub(super) const PLAIN_HIGHLIGHT: Color32 = Color32::from_rgba_premultiplied(35, 60, 110, 110);
+/// Cache slot for the inverse selection texture belonging to this canvas pane.
+pub(super) fn inverse_selection_texture_id(app: &DesignApp) -> egui::Id {
+    egui::Id::unique(("inverse_sel_tex", app.pane))
+}
 
 /// Premultiplied RGBA: the inverse of `under` (composited over `back` where it is transparent),
 /// shown as far as `mask` (premultiplied white) covers each pixel.
@@ -353,26 +359,52 @@ pub(super) fn inverse_under(mask: &[u8], under: &[u8], back: [u8; 3]) -> Vec<u8>
     out
 }
 
-/// View → Show Hidden Characters: ¶ paragraph ends, » tabs, · spaces, ¬ forced line breaks, # end of story.
-/// As InDesign, every table cell shows its own marks (an empty cell its #), and a table's
-/// paragraph return sits after the table's bottom right corner.
+/// View → Show Hidden Characters (the marks: [`compose::hidden`]). As InDesign, every table cell
+/// shows its own marks, and a table's paragraph end sits after the table's bottom right corner.
 pub(super) fn draw_hidden_characters(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
+    let clip = painter.clip_rect();
+    collect_hidden_character_marks(app, xf, doc, layout, Some(clip), |slot_clip, m| {
+        super::hidden_marks::paint(&painter.with_clip_rect(slot_clip), &m);
+    });
+}
+
+/// The hidden-character marks of every visible frame on a laid-out spread, on screen.
+#[cfg(test)]
+pub(super) fn hidden_character_marks(app: &DesignApp, xf: &Xf, doc: &Document, layout: &CanvasLayout) -> Vec<ScreenMark> {
+    let mut out = Vec::new();
+    collect_hidden_character_marks(app, xf, doc, layout, None, |_, m| out.push(m));
+    out
+}
+
+fn collect_hidden_character_marks(
+    app: &DesignApp,
+    xf: &Xf,
+    doc: &Document,
+    layout: &CanvasLayout,
+    clip: Option<Rect>,
+    mut emit: impl FnMut(Rect, ScreenMark),
+) {
     for story in doc.stories.values() {
         let cs = app.session.cache.get(doc, story.id, None);
         for ft in &cs.frames {
             let Some((loc, it)) = hidden_characters_frame(doc, ft.frame) else { continue };
             // Parent editing and viewport culling can leave this spread off the canvas.
             let Some(slot) = layout.slot(loc.spread) else { continue };
+            let slot_clip = clip.map_or_else(|| xf.rect(slot.pasteboard), |c| xf.rect(slot.pasteboard).intersect(c));
+            if clip.is_some() && !slot_clip.is_positive() {
+                continue;
+            }
             let a = slot.xf * doc.parent_xf(&loc);
             let m = a * doc.text_xf(it);
             let col = layer_color(doc, it);
             // Type on a path: each mark sits where its place on the line falls on the path.
             let path = compose::PathTextMap::new(it, ft);
-            for (p, mark, centered, ascent) in frame_hidden_marks(&story.text, ft) {
-                let p = path.as_ref().map_or(p, |map| map.to_path(p));
-                let size = (ascent * 0.75 * xf.zoom).clamp(6.0, 40.0) as f32;
-                let align = if centered { egui::Align2::CENTER_BOTTOM } else { egui::Align2::LEFT_BOTTOM };
-                painter.text(xf.to_screen(m * p), align, mark, egui::FontId::proportional(size), col);
+            let to = |x: f64, y: f64| {
+                let p = Point::new(x, y);
+                xf.to_screen(m * path.as_ref().map_or(p, |map| map.to_path(p)))
+            };
+            for mark in compose::hidden::frame_marks(&story.text, ft) {
+                emit(slot_clip, ScreenMark::new(mark, col, to));
             }
         }
     }
@@ -396,83 +428,94 @@ fn hidden_characters_frame(doc: &Document, frame: designcraft_doc::ItemId) -> Op
     Some((loc, item))
 }
 
-/// A frame's hidden-character marks in frame space (position at the baseline, mark, centered,
-/// the line's ascent): its lines' marks, then its tables' — each text cell's own marks (nested
-/// tables included) with its # where its text ends, and a table paragraph's ¶ after the last
-/// row's bottom right corner. A table's own glyph-less line has no marks: its ¶ is that one.
-pub(super) fn frame_hidden_marks(text: &str, ft: &compose::FrameText) -> Vec<(Point, &'static str, bool, f64)> {
-    let table_lines: Vec<usize> = ft.tables.iter().map(|t| t.line).collect();
-    let mut out: Vec<_> = ft
-        .lines
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !table_lines.contains(i))
-        .flat_map(|(_, l)| hidden_marks(text, l).into_iter().map(move |(x, mark, c)| (Point::new(x, l.baseline), mark, c, l.ascent)))
-        .collect();
-    for t in &ft.tables {
-        for c in t.cells.iter().filter(|c| c.graphic.is_none()) {
-            if let Some(cf) = c.text.frames.first() {
-                out.extend(frame_hidden_marks(&c.source, cf).into_iter().map(|(p, mark, centered, a)| (p + c.origin.to_vec2(), mark, centered, a)));
-            }
-        }
-        if t.last {
-            out.push((Point::new(t.rect.x1 + 1.0, t.rect.y1), "¶", false, 12.0));
-        }
-    }
-    out
+/// One story's dynamic-spelling marks and everything they were computed from. `Weak` identifies
+/// the story and styles (their addresses can't be reused while it lives) without keeping a closed
+/// document's text in memory.
+#[derive(Clone)]
+struct DynamicSpelling {
+    story: std::sync::Weak<designcraft_doc::Story>,
+    styles: std::sync::Weak<designcraft_doc::styles::Styles>,
+    /// [`ProofScope::user_words`] when the marks were computed.
+    user_words: u64,
+    /// `craft_proof::dictionary_generation`: Ignore All, the dictionaries folder or a new dictionary.
+    generation: u64,
+    bad: std::sync::Arc<Vec<std::ops::Range<usize>>>,
 }
 
-/// The hidden-character marks on line `l` of a story with text `text`: frame-space x, mark, and
-/// whether the mark is centered on x (spaces) or starts at it.
-pub(super) fn hidden_marks(text: &str, l: &compose::Line) -> Vec<(f64, &'static str, bool)> {
-    let mut out = Vec::new();
-    for g in &l.glyphs {
-        if g.len == 0 {
-            continue;
-        }
-        let Some(ch) = text.get(g.byte..).and_then(|t| t.chars().next()) else { continue };
-        let mark = match ch {
-            ' ' => "·",
-            '\t' => "»",
-            '\u{2028}' => "¬",
-            '\u{A0}' => "°",
-            _ => continue,
-        };
-        if ch == ' ' {
-            out.push((g.x + g.adv / 2.0, mark, true));
-        } else {
-            out.push((g.x, mark, false));
-        }
-    }
-    if l.last_in_para {
-        // The spaces trimmed off the line's end sit past `end_x`; the paragraph mark follows them.
-        let end = l.glyphs.iter().filter(|g| g.len > 0 && !g.visible && g.x >= l.end_x - 1e-9).map(|g| g.x + g.adv).fold(l.end_x, f64::max);
-        let mark = if l.range.end >= text.len() { "#" } else { "¶" };
-        out.push((end + 1.0, mark, false));
-    }
-    out
+/// What dynamic spelling's cache is keyed and checked by, besides the story: the document it is in
+/// (story ids repeat across open documents) and a digest of its user dictionary, taken once per
+/// frame rather than compared word by word for every story.
+#[derive(Clone, Copy)]
+pub(super) struct ProofScope {
+    document: u64,
+    user_words: u64,
 }
 
-/// Edit › Spelling › Dynamic Spelling: red squiggles under misspelled words (checked once per
-/// story version).
+impl ProofScope {
+    /// `document`: the identity of the document state `doc` belongs to.
+    pub(super) fn new(document: u64, doc: &Document) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        doc.user_words.hash(&mut hasher);
+        ProofScope { document, user_words: hasher.finish() }
+    }
+}
+
+/// A story's marks, proofed again only when its text and formatting, the styles that give it a
+/// language, the user dictionary or the proofing dictionaries change: typing in one story leaves
+/// the rest of a book alone.
+pub(super) fn dynamic_misspellings(
+    ctx: &egui::Context,
+    scope: ProofScope,
+    doc: &Document,
+    story: &std::sync::Arc<designcraft_doc::Story>,
+) -> std::sync::Arc<Vec<std::ops::Range<usize>>> {
+    let key = egui::Id::unique(("dyn_spell", scope.document, story.id));
+    let generation = designcraft_engine::cmd::spelling::dictionary_generation();
+    // Shared, so a cache hit on every frame copies nothing.
+    let cached: Option<std::sync::Arc<DynamicSpelling>> = ctx.data(|d| d.get_temp(key));
+    if let Some(c) = cached
+        && c.story.as_ptr() == std::sync::Arc::as_ptr(story)
+        && c.styles.as_ptr() == std::sync::Arc::as_ptr(&doc.styles)
+        && c.user_words == scope.user_words
+        && c.generation == generation
+    {
+        return c.bad.clone();
+    }
+    let bad = std::sync::Arc::new(designcraft_engine::cmd::spelling::misspellings(doc, story, &doc.user_words));
+    let entry = std::sync::Arc::new(DynamicSpelling {
+        story: std::sync::Arc::downgrade(story),
+        styles: std::sync::Arc::downgrade(&doc.styles),
+        user_words: scope.user_words,
+        generation,
+        bad: bad.clone(),
+    });
+    ctx.data_mut(|d| d.insert_temp(key, entry));
+    bad
+}
+
+/// Edit › Spelling › Dynamic Spelling: red squiggles under misspelled words, each word checked in
+/// its run's language.
 pub(super) fn draw_dynamic_spelling(app: &DesignApp, ctx: &egui::Context, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
-    for story in doc.stories.values() {
-        let key = egui::Id::unique(("dyn_spell", std::sync::Arc::as_ptr(story) as usize, doc.user_words.len()));
-        let bad: std::sync::Arc<Vec<std::ops::Range<usize>>> = match ctx.data(|d| d.get_temp(key)) {
-            Some(v) => v,
-            None => {
-                let v = std::sync::Arc::new(designcraft_engine::cmd::spelling::misspellings(doc, story, &doc.user_words));
-                ctx.data_mut(|d| d.insert_temp(key, v.clone()));
-                v
-            }
-        };
+    let clip = painter.clip_rect();
+    // Generated text (contents, index, endnote list) is left out of the check.
+    let scope = ProofScope::new(app.session.active().map_or(0, |st| st.uid), doc);
+    for story in doc.stories.values().filter(|story| !designcraft_engine::cmd::spelling::generated(doc, story.id)) {
+        let bad = dynamic_misspellings(ctx, scope, doc, story);
         if bad.is_empty() {
             continue;
         }
         let cs = app.session.cache.get(doc, story.id, None);
-        let red = Stroke::new(1.0, Color32::from_rgb(230, 30, 30));
+        let red = Stroke::new(1.0, super::marks::MISSPELLING);
         for ft in &cs.frames {
-            let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame)) else { continue };
+            let (Some(loc), Some(it)) = (doc.find(ft.frame), doc.item(ft.frame)) else { continue };
+            let Some(slot) = layout.slot(loc.spread) else { continue };
+            let slot_clip = xf.rect(slot.pasteboard).intersect(clip);
+            if !slot_clip.is_positive() {
+                continue;
+            }
+            let painter = painter.with_clip_rect(slot_clip);
+            let a = slot.xf * doc.parent_xf(&loc);
             let m = a * doc.text_xf(it);
             for l in &ft.lines {
                 for r in bad.iter().filter(|r| r.start < l.range.end && r.end > l.range.start) {
@@ -614,7 +657,9 @@ mod tests {
         let base = Point::new(80.0, 30.0);
         let (tex0, img0) = render_at(base);
         let img0 = img0.expect("initial inverse highlight texture");
-        assert_eq!(img0.size, [120, 60], "clipped selection fills the viewport on all sides");
+        let ppp = ctx.pixels_per_point();
+        let covered = [(viewport.width() * ppp).round() as usize, (viewport.height() * ppp).round() as usize];
+        assert_eq!(img0.size, covered, "clipped selection fills the viewport on all sides");
 
         // Stationary view reuses the cached texture.
         let (tex_same, img_same) = render_at(base);

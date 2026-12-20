@@ -197,6 +197,177 @@ fn cmd_shift_click_overrides_parent_item() {
     assert_eq!(a, vec![Action::Exec("layout.overrideParentItems".into(), serde_json::json!({"page": 0, "ids": [pid.0]}))]);
 }
 
+/// Each Cmd-click selects the next object down under the pointer, then wraps to the front one;
+/// a plain click still picks the front one.
+#[test]
+fn cmd_click_selects_the_object_behind_and_wraps() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut frame = |r: Rect| d.add_text_frame(SpreadRef::Doc(0), r, lid, "x", ParaFormat::default()).unwrap().0;
+    let back = frame(Rect::new(100.0, 100.0, 300.0, 300.0));
+    let middle = frame(Rect::new(120.0, 120.0, 280.0, 280.0));
+    let front = frame(Rect::new(140.0, 140.0, 260.0, 260.0));
+    frame(Rect::new(400.0, 400.0, 450.0, 450.0));
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let p = Point::new(200.0 + off.x, 200.0 + off.y);
+    let cmd = Mods { cmd: true, ..Default::default() };
+    let set = |id: ItemId| vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [id.0], "content": false}))];
+    let mut t = create("selection");
+    let mut sel = Selection::default();
+    for want in [front, middle, back, front] {
+        assert_eq!(click(&mut t, &ctx(&d, &sel, &c, &l), p, cmd), set(want));
+        sel = Selection::items(vec![want]);
+    }
+    // Option+Cmd-click steps the other way, toward the front, and wraps to the back.
+    let up = Mods { cmd: true, alt: true, ..Default::default() };
+    for want in [back, middle, front, back] {
+        assert_eq!(click(&mut t, &ctx(&d, &sel, &c, &l), p, up), set(want));
+        sel = Selection::items(vec![want]);
+    }
+    // Selected elsewhere: the next Cmd-click starts again from the front.
+    let elsewhere = Selection::items(vec![ItemId(u64::MAX)]);
+    assert_eq!(click(&mut t, &ctx(&d, &elsewhere, &c, &l), p, cmd), set(front));
+    // A plain click on the stack picks the front object, as before.
+    let sel = Selection::items(vec![back]);
+    assert_eq!(click(&mut t, &ctx(&d, &sel, &c, &l), p, Mods::default()), set(front));
+    // Quick Cmd-clicks (a double click's second press) keep stepping back instead of
+    // starting to edit the front frame's text.
+    let sel = Selection::items(vec![front]);
+    let mut press = PointerEvent::new(PointerKind::Down, p.x, p.y).with_mods(cmd);
+    press.clicks = 2;
+    assert_eq!(t.pointer(&ctx(&d, &sel, &c, &l), &press), set(middle));
+    // So does a double click sent as such (scripts send one), and a plain one still does nothing.
+    let double = PointerEvent::new(PointerKind::DoubleClick, p.x, p.y);
+    assert_eq!(t.pointer(&ctx(&d, &sel, &c, &l), &double.with_mods(cmd)), set(middle));
+    t.pointer(&ctx(&d, &sel, &c, &l), &PointerEvent::new(PointerKind::Up, p.x, p.y).with_mods(cmd));
+    let mut t = create("selection");
+    let sel = Selection::items(vec![back]);
+    assert!(!t.pointer(&ctx(&d, &sel, &c, &l), &double).iter().any(|a| matches!(a, Action::Exec(id, _) if id == "selection.set")));
+}
+
+/// A click inside an unfilled rectangle with no content type selects the filled object behind
+/// it, as if the rectangle were only its lines; a click on its edge still selects it.
+#[test]
+fn a_click_inside_an_empty_unfilled_frame_selects_the_object_behind() {
+    let mut d = Document::new(&NewDocument::default());
+    let filled = add_rect(&mut d, Rect::new(100.0, 100.0, 300.0, 300.0));
+    d.item_mut(filled).unwrap().fill = designcraft_doc::Fill::swatch("[Black]");
+    let empty = add_rect(&mut d, Rect::new(120.0, 120.0, 280.0, 280.0));
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let set = |id: ItemId| vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [id.0], "content": false}))];
+    let mut t = create("selection");
+    assert_eq!(click(&mut t, &ctx(&d, &s, &c, &l), Point::new(200.0 + off.x, 200.0 + off.y), Mods::default()), set(filled));
+    assert_eq!(click(&mut t, &ctx(&d, &s, &c, &l), Point::new(120.0 + off.x, 200.0 + off.y), Mods::default()), set(empty));
+}
+
+/// A Cmd press on one of several selected objects steps behind only on release, so a Cmd-drag
+/// still moves the whole selection.
+#[test]
+fn cmd_drag_on_a_multiple_selection_moves_it_all() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut frame = |r: Rect| d.add_text_frame(SpreadRef::Doc(0), r, lid, "x", ParaFormat::default()).unwrap().0;
+    let back = frame(Rect::new(100.0, 100.0, 300.0, 300.0));
+    let front = frame(Rect::new(140.0, 140.0, 260.0, 260.0));
+    let other = frame(Rect::new(400.0, 400.0, 450.0, 450.0));
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let p = Point::new(200.0 + off.x, 200.0 + off.y);
+    let cmd = Mods { cmd: true, ..Default::default() };
+    let sel = Selection::items(vec![front, other]);
+    let cx = ctx(&d, &sel, &c, &l);
+    let sets = |a: &[Action]| a.iter().filter(|a| matches!(a, Action::Exec(id, _) if id == "selection.set")).count();
+
+    let mut t = create("selection");
+    let mut a = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p.x, p.y).with_mods(cmd));
+    a.extend(t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p.x + 40.0, p.y + 30.0).with_mods(cmd)));
+    a.extend(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, p.x + 40.0, p.y + 30.0).with_mods(cmd)));
+    assert_eq!(sets(&a), 0, "the drag keeps both selected: {a:?}");
+    assert_eq!(a.last(), Some(&Action::Commit));
+
+    // A Cmd-click without a drag steps into the stack, from the front.
+    let a = click(&mut t, &cx, p, cmd);
+    assert_eq!(a, vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [front.0], "content": false}))]);
+    let sel = Selection::items(vec![front]);
+    let a = click(&mut t, &ctx(&d, &sel, &c, &l), p, cmd);
+    assert_eq!(a, vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [back.0], "content": false}))]);
+
+    // A double click sent as such is a whole click, so on the selection it steps at once.
+    let mut t = create("selection");
+    let a = t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, p.x, p.y).with_mods(cmd));
+    assert_eq!(a, vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [front.0], "content": false}))]);
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, p.x, p.y).with_mods(cmd)).is_empty());
+}
+
+/// Cmd-click steps behind on a parent spread too.
+#[test]
+fn cmd_click_selects_the_object_behind_on_a_parent_spread() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let px = d.parents[0].pages.last().unwrap().x;
+    let mut frame = |r: Rect| d.add_text_frame(SpreadRef::Parent(0), r, lid, "x", ParaFormat::default()).unwrap().0;
+    let back = frame(Rect::new(px + 100.0, 100.0, px + 300.0, 300.0));
+    let front = frame(Rect::new(px + 140.0, 140.0, px + 260.0, 260.0));
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, true));
+    let off = l.xf(SpreadRef::Parent(0)).translation();
+    let p = Point::new(px + 200.0 + off.x, 200.0 + off.y);
+    let cmd = Mods { cmd: true, ..Default::default() };
+    let set = |id: ItemId| vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [id.0], "content": false}))];
+    let mut t = create("selection");
+    let mut sel = Selection::default();
+    for want in [front, back, front] {
+        assert_eq!(click(&mut t, &ctx(&d, &sel, &c, &l), p, cmd), set(want));
+        sel = Selection::items(vec![want]);
+    }
+    // A plain click and a Cmd-click read the same stack: a hidden parent item is in neither.
+    d.item_mut(front).unwrap().hidden = true;
+    let cx = ctx(&d, &sel, &c, &l);
+    assert_eq!(cx.hit(p).map(|(_, id)| id), Some(back));
+    assert_eq!(cx.hits(p), vec![back]);
+    assert_eq!(click(&mut t, &cx, p, cmd), set(back));
+}
+
+/// What is drawn on the selection takes a Cmd press first: on a resize handle it resizes (a
+/// Cmd-drag there scales the content), even with objects behind the handle.
+#[test]
+fn a_cmd_press_on_a_resize_handle_resizes() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut frame = |r: Rect| d.add_text_frame(SpreadRef::Doc(0), r, lid, "x", ParaFormat::default()).unwrap().0;
+    frame(Rect::new(100.0, 100.0, 300.0, 300.0));
+    let front = frame(Rect::new(140.0, 140.0, 260.0, 260.0));
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let sel = Selection::items(vec![front]);
+    let corner = Point::new(260.0 + off.x, 260.0 + off.y);
+    let mut t = create("selection");
+    let a = t.pointer(
+        &ctx(&d, &sel, &c, &l),
+        &PointerEvent::new(PointerKind::Down, corner.x, corner.y).with_mods(Mods { cmd: true, ..Default::default() }),
+    );
+    assert_eq!(a, vec![Action::Begin("Resize".into())]);
+}
+
+#[test]
+fn cmd_click_skips_hidden_objects() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut frame = |r: Rect| d.add_text_frame(SpreadRef::Doc(0), r, lid, "x", ParaFormat::default()).unwrap().0;
+    let back = frame(Rect::new(100.0, 100.0, 300.0, 300.0));
+    let hidden = frame(Rect::new(120.0, 120.0, 280.0, 280.0));
+    let front = frame(Rect::new(140.0, 140.0, 260.0, 260.0));
+    d.item_mut(hidden).unwrap().hidden = true;
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let p = Point::new(200.0 + off.x, 200.0 + off.y);
+    let mut t = create("selection");
+    let sel = Selection::items(vec![front]);
+    let a = click(&mut t, &ctx(&d, &sel, &c, &l), p, Mods { cmd: true, ..Default::default() });
+    assert_eq!(a, vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [back.0], "content": false}))]);
+}
+
 /// A parent page that overrode an item of its base and deleted the override hides it on the pages
 /// that use it, so a click there finds nothing to override: the hit list is what the renderer
 /// draws, and it looked only at the page's own overrides (#1469).
@@ -379,8 +550,8 @@ fn pencil_draws_a_smooth_path() {
     // While drawing, the stroke so far is shown, in the colour of the layer it goes on.
     let layer = d.layer(cx.layer).unwrap().color;
     match &t.overlays(&cx)[..] {
-        [crate::Overlay::Path { path, color, dashed: false }] => {
-            assert_eq!(*color, layer);
+        [crate::Overlay::Path { path, role, dashed: false }] => {
+            assert_eq!(*role, crate::OverlayRole::Layer(layer));
             assert!(path.elements().len() > 40, "the stroke so far: {} points", path.elements().len());
             assert_eq!(path.elements()[0], designcraft_geom::PathEl::MoveTo(designcraft_geom::Point::new(100.0 + off.x, 100.0 + off.y)));
         }
@@ -1403,6 +1574,55 @@ fn eyedropper_with_text_selected_picks_up_text_formatting() {
     assert_eq!(a, vec![Action::Exec("type.pickUpFormat".into(), serde_json::json!({"frame": head.0, "point": [150.0, 120.0]}))]);
 }
 
+/// With text selected, clicking a filled shape inside a group takes the colour from that shape:
+/// the group itself has no fill, so naming it failed with "no fill colour".
+#[test]
+fn eyedropper_with_text_selected_reads_the_filled_shape_inside_a_group() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, body) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 200.0, 300.0, 300.0), lid, "Body", ParaFormat::default()).unwrap();
+    let rect = Rect::new(400.0, 100.0, 500.0, 200.0);
+    let inner = ItemId(d.alloc());
+    let mut child = Item::new(inner, lid, Shape::Rectangle, shapes::rectangle(rect));
+    child.fill.swatch = "[Black]".into();
+    let gid = ItemId(d.alloc());
+    let mut group = Item::new(gid, lid, Shape::Group, shapes::rectangle(rect));
+    group.content = designcraft_doc::item::Content::Group { items: vec![Arc::new(child)] };
+    d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+    let s = Selection::text(designcraft_doc::TextSel { story: body, anchor: 0, focus: 4, frame: None, cell: None });
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let cx = ctx(&d, &s, &c, &l);
+    assert_eq!(cx.hit(Point::new(450.0 + off.x, 150.0 + off.y)).map(|(_, i)| i), Some(gid));
+    let a = create("eyedropper").pointer(&cx, &PointerEvent::new(PointerKind::Down, 450.0 + off.x, 150.0 + off.y));
+    assert_eq!(a, vec![Action::Exec("object.matchAttributes".into(), serde_json::json!({"from": inner.0}))]);
+}
+
+/// With text selected, clicking a text frame inside a group picks up its text formatting, not a
+/// colour from the frame or a shape behind it.
+#[test]
+fn eyedropper_with_text_selected_picks_up_formatting_of_a_text_frame_in_a_group() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, body) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 200.0, 300.0, 300.0), lid, "Body", ParaFormat::default()).unwrap();
+    let (head, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(400.0, 100.0, 500.0, 200.0), lid, "Header", ParaFormat::default()).unwrap();
+    let rect = Rect::new(400.0, 100.0, 500.0, 200.0);
+    let back = ItemId(d.alloc());
+    let mut shape = Item::new(back, lid, Shape::Rectangle, shapes::rectangle(rect));
+    shape.fill.swatch = "[Black]".into();
+    let frame = d.item(head).unwrap().clone();
+    let gid = ItemId(d.alloc());
+    let mut group = Item::new(gid, lid, Shape::Group, shapes::rectangle(rect));
+    group.content = designcraft_doc::item::Content::Group { items: vec![Arc::new(shape), Arc::new(frame)] };
+    d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+    let s = Selection::text(designcraft_doc::TextSel { story: body, anchor: 0, focus: 4, frame: None, cell: None });
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let cx = ctx(&d, &s, &c, &l);
+    let a = create("eyedropper").pointer(&cx, &PointerEvent::new(PointerKind::Down, 450.0 + off.x, 150.0 + off.y));
+    assert_eq!(a, vec![Action::Exec("type.pickUpFormat".into(), serde_json::json!({"frame": head.0, "point": [450.0, 150.0]}))]);
+}
+
 #[test]
 fn direct_selection_drags_content_inside_its_frame() {
     let mut d = Document::new(&NewDocument::default());
@@ -1684,6 +1904,36 @@ fn pen_cursor_shows_add_delete_and_close() {
     click(&mut t, &cx, at(400.0, 300.0));
     assert_eq!(t.cursor(&cx, at(301.0, 301.0), m), Cursor::PenClose, "on the first anchor");
     assert_eq!(t.cursor(&cx, at(350.0, 350.0), m), Cursor::Pen, "elsewhere while drawing");
+}
+
+/// #4276: an already-selected object must not be mistaken for the new path being started on the
+/// second anchor's Drag/Up (before `path.create` has run).
+#[test]
+fn pen_creates_a_new_path_while_another_object_is_selected() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (existing, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(50.0, 50.0, 120.0, 120.0), lid, "", ParaFormat::default()).unwrap();
+    let (s, c, l) = (Selection::items(vec![existing]), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let at = |x: f64, y: f64| Point::new(x + off.x, y + off.y);
+    let mut t = create("pen");
+    let p1 = at(250.0, 200.0);
+    let p2 = at(350.0, 200.0);
+    let drag = at(380.0, 230.0);
+
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p1.x, p1.y)).is_empty());
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, p1.x, p1.y)).is_empty());
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p2.x, p2.y)).is_empty());
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, drag.x, drag.y)).is_empty());
+    let up = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, drag.x, drag.y));
+    assert!(matches!(&up[..], [Action::Exec(cmd, _)] if cmd == "path.create"), "expected path.create, got {up:?}");
+
+    // If selection still holds the old item (e.g. path.create did not run), the pen must not adopt it.
+    let p3 = at(300.0, 300.0);
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p3.x, p3.y)).is_empty());
+    let up3 = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, p3.x, p3.y));
+    assert!(matches!(&up3[..], [Action::Exec(cmd, _)] if cmd == "path.create"), "must not append to previously selected item: {up3:?}");
 }
 
 #[test]
@@ -3226,8 +3476,10 @@ fn place_gun_grid_preview_matches_the_release_on_a_rotated_spread() {
 fn double_clicking_into_group_selects_element_and_allows_sibling_clicks_and_edits() {
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
-    let a = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(20.0, 20.0, 100.0, 100.0)));
-    let b = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(140.0, 20.0, 220.0, 100.0)));
+    let mut a = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(20.0, 20.0, 100.0, 100.0)));
+    a.fill = designcraft_doc::Fill::swatch("[Black]");
+    let mut b = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(140.0, 20.0, 220.0, 100.0)));
+    b.fill = designcraft_doc::Fill::swatch("[Black]");
     let (a_id, b_id) = (a.id, b.id);
     let (tf_id, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(260.0, 20.0, 360.0, 100.0), lid, "Hello", ParaFormat::default()).unwrap();
     let tf = std::sync::Arc::unwrap_or_clone(std::sync::Arc::make_mut(&mut d.spreads[0]).items.pop().unwrap());
@@ -3236,6 +3488,7 @@ fn double_clicking_into_group_selects_element_and_allows_sibling_clicks_and_edit
     group.content = designcraft_doc::Content::Group { items: vec![std::sync::Arc::new(a), std::sync::Arc::new(b), std::sync::Arc::new(tf)] };
     d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
     let outside = add_rect(&mut d, Rect::new(20.0, 180.0, 100.0, 240.0));
+    d.item_mut(outside).unwrap().fill = designcraft_doc::Fill::swatch("[Black]");
 
     let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
     let pa = spread_pt(&l, 60.0, 60.0);
@@ -3327,9 +3580,12 @@ fn double_clicking_into_group_selects_element_and_allows_sibling_clicks_and_edit
 fn nested_groups_step_in_one_level_per_double_click() {
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
-    let h1 = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(20.0, 20.0, 80.0, 80.0)));
-    let h2 = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(100.0, 20.0, 160.0, 80.0)));
-    let sib = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(200.0, 20.0, 260.0, 80.0)));
+    let mut h1 = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(20.0, 20.0, 80.0, 80.0)));
+    h1.fill = designcraft_doc::Fill::swatch("[Black]");
+    let mut h2 = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(100.0, 20.0, 160.0, 80.0)));
+    h2.fill = designcraft_doc::Fill::swatch("[Black]");
+    let mut sib = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(200.0, 20.0, 260.0, 80.0)));
+    sib.fill = designcraft_doc::Fill::swatch("[Black]");
     let (h1_id, h2_id, sib_id) = (h1.id, h2.id, sib.id);
     let inner_id = ItemId(d.alloc());
     let mut inner = Item::new(inner_id, lid, Shape::Group, designcraft_geom::PathData::default());
@@ -3382,6 +3638,84 @@ fn double_clicking_grouped_graphic_frame_selects_frame_then_content() {
     // A subsequent double-click on the now-selected graphic frame toggles to content selection.
     let acts = t.pointer(&ctx(&d, &Selection::items(vec![f]), &c, &l), &PointerEvent::new(PointerKind::Down, at.x, at.y).with_clicks(2));
     assert_eq!(acts, vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [f.0], "content": true}))]);
+}
+
+/// Holding Cmd (macOS) or Ctrl (Windows/Linux) with the arrow keys during a place-cursor drag
+/// adjusts column and row gutters independently, updates the preview to match release, clamps at
+/// zero, and resets to the default gutter on the next drag.
+#[test]
+fn place_gun_grid_cmd_and_ctrl_arrows_adjust_column_and_row_gutters() {
+    let d = Document::new(&NewDocument::default());
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let cmd = Mods { cmd: true, ..Default::default() };
+    let ctrl = Mods { ctrl: true, ..Default::default() };
+    let ctrl_shift = Mods { ctrl: true, shift: true, ..Default::default() };
+
+    let mut t = create("placeGun");
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, 10.0, 10.0));
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 210.0, 210.0));
+    assert_eq!(t.key(&cx, ToolKey::Right, Mods::default()), vec![Action::Handled]);
+    assert_eq!(t.key(&cx, ToolKey::Up, Mods::default()), vec![Action::Handled]);
+
+    let marquee_rects = |ov: Vec<Overlay>| -> Vec<Rect> {
+        ov.into_iter()
+            .filter_map(|o| match o {
+                Overlay::Marquee(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    };
+    let initial = marquee_rects(t.overlays(&cx));
+    assert_eq!(initial.len(), 4);
+    let initial_col_gap = initial[1].x0 - initial[0].x1;
+    let initial_row_gap = initial[2].y0 - initial[0].y1;
+
+    // Cmd+Right widens column gap; Ctrl+Shift+Up widens row gap more; neither changes cell counts.
+    assert_eq!(t.key(&cx, ToolKey::Right, cmd), vec![Action::Handled]);
+    assert_eq!(t.key(&cx, ToolKey::Right, cmd), vec![Action::Handled]);
+    assert_eq!(t.key(&cx, ToolKey::Up, ctrl_shift), vec![Action::Handled]);
+    let widened = marquee_rects(t.overlays(&cx));
+    assert_eq!(widened.len(), 4);
+    let wider_col_gap = widened[1].x0 - widened[0].x1;
+    let wider_row_gap = widened[2].y0 - widened[0].y1;
+    assert!(wider_col_gap > initial_col_gap, "Cmd+Right widens column gap ({wider_col_gap} vs {initial_col_gap})");
+    assert!(
+        wider_row_gap > initial_row_gap && wider_row_gap > wider_col_gap,
+        "Ctrl+Shift+Up widens row gap further ({wider_row_gap} vs {initial_row_gap}, {wider_col_gap})"
+    );
+
+    // Pressing Ctrl+Down past zero clamps the row gap at 0 without going negative.
+    for _ in 0..3 {
+        assert_eq!(t.key(&cx, ToolKey::Down, ctrl_shift), vec![Action::Handled]);
+    }
+    let zero_row = marquee_rects(t.overlays(&cx));
+    assert_eq!(zero_row.len(), 4);
+    assert!((zero_row[2].y0 - zero_row[0].y1).abs() < 1e-6, "row gap clamps at 0");
+    assert!((zero_row[1].x0 - zero_row[0].x1 - wider_col_gap).abs() < 1e-6, "column gap stays intact");
+
+    // Release emits columnGutter and rowGutter matching the previewed gaps.
+    let out = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, 210.0, 210.0));
+    let [Action::Exec(cmd_id, p)] = out.as_slice() else { panic!("{out:?}") };
+    assert_eq!(cmd_id, "place.grid");
+    assert_eq!(p["columns"], 2);
+    assert_eq!(p["rows"], 2);
+    assert!((p["columnGutter"].as_f64().unwrap() - wider_col_gap).abs() < 1e-6, "{p}");
+    assert_eq!(p["rowGutter"].as_f64(), Some(0.0), "{p}");
+
+    // A second drag resets both gutters back to the default, and Ctrl+Left narrows from there.
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, 10.0, 10.0));
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 210.0, 210.0));
+    assert_eq!(t.key(&cx, ToolKey::Right, Mods::default()), vec![Action::Handled]);
+    assert_eq!(t.key(&cx, ToolKey::Left, ctrl), vec![Action::Handled]);
+    let reset_then_narrow = marquee_rects(t.overlays(&cx));
+    let narrowed_col_gap = reset_then_narrow[1].x0 - reset_then_narrow[0].x1;
+    assert!(narrowed_col_gap < initial_col_gap && narrowed_col_gap >= 0.0, "{narrowed_col_gap} vs {initial_col_gap}");
+    let out = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, 210.0, 210.0));
+    assert!(
+        matches!(out.as_slice(), [Action::Exec(id, p)] if id == "place.grid" && p["columnGutter"].as_f64().unwrap() < p["rowGutter"].as_f64().unwrap()),
+        "{out:?}"
+    );
 }
 
 /// A turned object's handles sit on its own (turned) box, not on the bounding box around it; a
@@ -3516,4 +3850,253 @@ fn resize_handle_beats_overlapping_live_corner_widget_and_picks_closest_handle()
     let cx2 = ctx(&d, &s2, &c, &l);
     let right_mid = at(108.0, 204.0);
     assert_eq!(t.cursor(&cx2, right_mid, Mods::default()), Cursor::ResizeH);
+}
+
+/// Marquee selection selects horizontal and vertical zero-thickness lines inside the pasteboard,
+/// while rejecting anchors on the pasteboard boundary for a disjoint marquee outside it and
+/// ignoring guides placed outside the spread's pasteboard.
+#[test]
+fn marquee_selects_lines_and_ignores_off_pasteboard_anchors_and_guides() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let h_line = ItemId(d.alloc());
+    d.insert_item(
+        SpreadRef::Doc(0),
+        Item::new(h_line, lid, designcraft_doc::Shape::GraphicLine, shapes::line(Point::new(100.0, 200.0), Point::new(240.0, 200.0))),
+        None,
+    )
+    .unwrap();
+    let v_line = ItemId(d.alloc());
+    d.insert_item(
+        SpreadRef::Doc(0),
+        Item::new(v_line, lid, designcraft_doc::Shape::GraphicLine, shapes::line(Point::new(170.0, 140.0), Point::new(170.0, 260.0))),
+        None,
+    )
+    .unwrap();
+    let layout = CanvasLayout::new(&d, false);
+    let pb = layout.slots[0].pasteboard;
+    // Small rect flush against the left pasteboard edge, plus a spread guide outside the right edge.
+    let edge_box = add_rect(&mut d, Rect::new(pb.x0, 100.0, pb.x0 + 20.0, 120.0));
+    std::sync::Arc::make_mut(&mut d.spreads[0]).pages[0].guides.push(designcraft_doc::Guide {
+        orientation: designcraft_doc::Orientation::Vertical,
+        position: pb.x1 + 200.0,
+        spread: true,
+        locked: false,
+        layer: None,
+        liquid: false,
+    });
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+
+    // Selection marquee over both horizontal and vertical lines selects both.
+    let mut sel = create("selection");
+    sel.pointer(&cx, &PointerEvent::new(PointerKind::Down, 120.0, 150.0));
+    sel.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 220.0, 240.0));
+    let up = sel.pointer(&cx, &PointerEvent::new(PointerKind::Up, 220.0, 240.0));
+    let ids = match &up[..] {
+        [Action::Exec(cmd, p)] if cmd == "selection.set" => p["ids"].as_array().unwrap().clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(ids.contains(&serde_json::json!(h_line.0)), "horizontal line selected: {ids:?}");
+    assert!(ids.contains(&serde_json::json!(v_line.0)), "vertical line selected: {ids:?}");
+
+    // Direct-selection marquee strictly left of the pasteboard must not select anchors at `pb.x0`.
+    let mut direct = create("directSelection");
+    direct.pointer(&cx, &PointerEvent::new(PointerKind::Down, pb.x0 - 100.0, 80.0));
+    direct.pointer(&cx, &PointerEvent::new(PointerKind::Drag, pb.x0 - 50.0, 140.0));
+    let up_direct = direct.pointer(&cx, &PointerEvent::new(PointerKind::Up, pb.x0 - 50.0, 140.0));
+    match &up_direct[..] {
+        [Action::Exec(cmd, p)] if cmd == "selection.set" => {
+            assert!(p["ids"].as_array().unwrap().is_empty(), "must not hit edge box {edge_box:?}: {p}");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Marquee over blank canvas right of the pasteboard must not select the off-pasteboard guide.
+    let mut sel_g = create("selection");
+    sel_g.pointer(&cx, &PointerEvent::new(PointerKind::Down, pb.x1 + 150.0, 50.0));
+    sel_g.pointer(&cx, &PointerEvent::new(PointerKind::Drag, pb.x1 + 250.0, 250.0));
+    let up_g = sel_g.pointer(&cx, &PointerEvent::new(PointerKind::Up, pb.x1 + 250.0, 250.0));
+    assert!(
+        matches!(&up_g[..], [Action::Exec(cmd, p)] if cmd == "selection.set" && p["ids"].as_array().unwrap().is_empty()),
+        "off-pasteboard guide must not be selected: {up_g:?}"
+    );
+}
+
+#[test]
+fn multi_spread_move_clamps_each_item_to_its_own_pasteboard_and_skips_locked() {
+    let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..Default::default() });
+    std::sync::Arc::make_mut(&mut d.spreads[1]).pages[0].height = 1000.0;
+    let a = add_rect(&mut d, Rect::new(100.0, 100.0, 120.0, 120.0));
+    let lid = d.default_layer();
+    let b = ItemId(d.alloc());
+    d.insert_item(SpreadRef::Doc(1), Item::new(b, lid, Shape::Rectangle, shapes::rectangle(Rect::new(100.0, 950.0, 120.0, 970.0))), None).unwrap();
+
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let pb0 = l.xf(SpreadRef::Doc(0)).inverse().transform_rect_bbox(l.slots[0].pasteboard);
+    let pb1 = l.xf(SpreadRef::Doc(1)).inverse().transform_rect_bbox(l.slots[1].pasteboard);
+    assert!(950.0 > pb0.y1 && 970.0 < pb1.y1);
+
+    // Dragging on spread 0 with b on taller spread 1 must not clamp b against spread 0's pasteboard.
+    let s_ab = Selection::items(vec![a, b]);
+    let cx_ab = ctx(&d, &s_ab, &c, &l);
+    let p0 = l.to_canvas(SpreadRef::Doc(0), Point::new(110.0, 110.0));
+    let mut t = create("selection");
+    t.pointer(&cx_ab, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let drag_ok = t.pointer(&cx_ab, &PointerEvent::new(PointerKind::Drag, p0.x, p0.y + 10.0));
+    let Some(Action::Preview(cmd, p)) = drag_ok.last() else { panic!("{drag_ok:?}") };
+    assert_eq!(cmd, "transform.move");
+    assert!(p.get("toSpread").is_none());
+    assert!((p["dy"].as_f64().unwrap() - 10.0).abs() < 1e-6, "dy must not falsely clamp to spread 0: {p}");
+
+    // Dragging further down past spread 1's bottom pasteboard edge still clamps b to spread 1's pasteboard.
+    let drag_clamped = t.pointer(&cx_ab, &PointerEvent::new(PointerKind::Drag, p0.x, p0.y + 150.0));
+    let Some(Action::Preview(_, p)) = drag_clamped.last() else { panic!("{drag_clamped:?}") };
+    let dy = p["dy"].as_f64().unwrap();
+    assert!(dy > 10.0 && dy < 150.0, "clamped below raw drag: {p}");
+    assert!(950.0 + dy < pb1.y1 && 970.0 + dy > pb1.y1, "b stays overlapping spread 1's bottom pasteboard edge: {p}");
+
+    // Locked items stay stationary in transform.move and must not restrict unlocked items' drag.
+    let locked_edge = ItemId(d.alloc());
+    let mut locked_item = Item::new(locked_edge, lid, Shape::Rectangle, shapes::rectangle(Rect::new(pb0.x1 - 20.0, 100.0, pb0.x1, 120.0)));
+    locked_item.locked = true;
+    d.insert_item(SpreadRef::Doc(0), locked_item, None).unwrap();
+    let s_locked = Selection::items(vec![a, locked_edge]);
+    let cx_locked = ctx(&d, &s_locked, &c, &l);
+    let mut t2 = create("selection");
+    t2.pointer(&cx_locked, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let drag_locked = t2.pointer(&cx_locked, &PointerEvent::new(PointerKind::Drag, p0.x + 100.0, p0.y));
+    let Some(Action::Preview(_, p)) = drag_locked.last() else { panic!("{drag_locked:?}") };
+    assert!((p["dx"].as_f64().unwrap() - 100.0).abs() < 1e-6, "locked item must not clamp unlocked drag: {p}");
+}
+
+#[test]
+fn vertical_drag_leaves_an_object_already_past_the_pasteboard_sideways_where_it_is() {
+    let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+    let l0 = CanvasLayout::new(&d, false);
+    let pb = l0.xf(SpreadRef::Doc(0)).inverse().transform_rect_bbox(l0.slots[0].pasteboard);
+    // Mostly past the right pasteboard edge, with a sliver inside to grab.
+    let r = add_rect(&mut d, Rect::new(pb.x1 - 11.0, 100.0, pb.x1 + 49.0, 400.0));
+    let s = Selection::items(vec![r]);
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let p0 = l.to_canvas(SpreadRef::Doc(0), Point::new(pb.x1 - 5.5, 150.0));
+    let mut t = create("selection");
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let drag = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x, p0.y + 30.0));
+    let Some(Action::Preview(_, p)) = drag.last() else { panic!("{drag:?}") };
+    assert_eq!(p["dx"].as_f64(), Some(0.0), "{p}");
+    assert!((p["dy"].as_f64().unwrap() - 30.0).abs() < 1e-6, "{p}");
+    // A little hand drift outward is held, not turned into a jump back to the edge; drift inward moves.
+    let drift_out = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x + 1.0, p0.y + 30.0));
+    let Some(Action::Preview(_, p_out)) = drift_out.last() else { panic!("{drift_out:?}") };
+    assert_eq!(p_out["dx"].as_f64(), Some(0.0), "{p_out}");
+    let drift_in = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x - 1.0, p0.y + 30.0));
+    let Some(Action::Preview(_, p_in)) = drift_in.last() else { panic!("{drift_in:?}") };
+    assert!((p_in["dx"].as_f64().unwrap() + 1.0).abs() < 1e-6, "{p_in}");
+}
+
+#[test]
+fn pasteboard_clamp_clears_invalidated_snap_guides_and_keeps_valid_axis() {
+    let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+    let l0 = CanvasLayout::new(&d, false);
+    let pb = l0.xf(SpreadRef::Doc(0)).inverse().transform_rect_bbox(l0.slots[0].pasteboard);
+    let r1_top = 200.0;
+    let r2_left = pb.x1 - 50.0;
+    let target_y_top = 240.0;
+    let raw_dx = 99.0;
+    let raw_dy = (target_y_top - r1_top) + 1.0;
+    let r1 = add_rect(&mut d, Rect::new(pb.x1 - 130.0, r1_top, pb.x1 - 110.0, r1_top + 20.0));
+    let r2 = add_rect(&mut d, Rect::new(r2_left, r1_top, r2_left + 20.0, r1_top + 20.0));
+    let _target_x = add_rect(&mut d, Rect::new(pb.x1 - 30.0, 300.0, pb.x1 - 10.0, 320.0));
+    let _target_y = add_rect(&mut d, Rect::new(100.0, target_y_top, 140.0, target_y_top + 20.0));
+
+    let s = Selection::items(vec![r1, r2]);
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let mut cx = dims_ctx(&d, &s, &c, &l, true);
+    cx.snap.smart_dimensions = false;
+    cx.snap.smart_spacing = false;
+    let p0 = l.to_canvas(SpreadRef::Doc(0), Point::new(pb.x1 - 120.0, r1_top + 10.0));
+
+    // X snaps to target_x, then the pasteboard clamp pulls it back so r2 stays overlapping pb.x1; X guide is cleared.
+    let mut t = create("selection");
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let drag_x = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x + raw_dx, p0.y));
+    let Some(Action::Preview(_, px)) = drag_x.last() else { panic!("{drag_x:?}") };
+    let dx = px["dx"].as_f64().unwrap();
+    assert!(dx > 0.0 && dx < raw_dx, "pasteboard clamp pulled X back short of the raw drag: {px}");
+    assert!(r2_left + dx < pb.x1, "r2 stays overlapping the pasteboard: {px}");
+    assert!(t.overlays(&cx).is_empty(), "invalidated X guide must be cleared: {:?}", t.overlays(&cx));
+
+    // When Y also snaps to target_y (uncorrected by clamp), only the invalidated X guide is dropped.
+    let mut t2 = create("selection");
+    t2.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let drag_xy = t2.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x + raw_dx, p0.y + raw_dy));
+    let Some(Action::Preview(_, pxy)) = drag_xy.last() else { panic!("{drag_xy:?}") };
+    let dx2 = pxy["dx"].as_f64().unwrap();
+    let dy2 = pxy["dy"].as_f64().unwrap();
+    assert!(dx2 > 0.0 && dx2 < raw_dx && r2_left + dx2 < pb.x1, "X clamped inside pasteboard: {pxy}");
+    assert!(dy2 < raw_dy && (r1_top + dy2 - target_y_top).abs() < 1e-6, "Y snapped onto target_y: {pxy}");
+    let overlays = t2.overlays(&cx);
+    let guides: Vec<_> = overlays
+        .iter()
+        .filter_map(|o| match o {
+            Overlay::Guide { a, b } => Some((*a, *b)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(guides.len(), 1, "expected only valid horizontal Y guide, got {guides:?}");
+    let y_canvas = l.to_canvas(SpreadRef::Doc(0), Point::new(0.0, target_y_top)).y;
+    assert!(
+        (guides[0].0.y - y_canvas).abs() < 1e-4 && (guides[0].1.y - y_canvas).abs() < 1e-4,
+        "expected horizontal guide at y={y_canvas}, got {guides:?}"
+    );
+}
+
+#[test]
+fn marquee_selects_stroke_visible_inside_pasteboard() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let l0 = CanvasLayout::new(&d, false);
+    let pb = l0.xf(SpreadRef::Doc(0)).inverse().transform_rect_bbox(l0.slots[0].pasteboard);
+
+    let h_line = ItemId(d.alloc());
+    let mut line_item = Item::new(h_line, lid, Shape::GraphicLine, shapes::line(Point::new(100.0, pb.y0 - 38.0), Point::new(240.0, pb.y0 - 38.0)));
+    line_item.stroke = Stroke { weight: 100.0, swatch: "Black".into(), ..Default::default() };
+    d.insert_item(SpreadRef::Doc(0), line_item, None).unwrap();
+
+    let mut child = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(300.0, pb.y0 - 60.0, 380.0, pb.y0 - 40.0)));
+    child.stroke = Stroke { weight: 100.0, swatch: "Black".into(), ..Default::default() };
+    let grp = ItemId(d.alloc());
+    let mut group_item = Item::new(grp, lid, Shape::Group, designcraft_geom::PathData::default());
+    group_item.content = designcraft_doc::Content::Group { items: vec![Arc::new(child)] };
+    d.insert_item(SpreadRef::Doc(0), group_item, None).unwrap();
+
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let pt = |x, y| l.to_canvas(SpreadRef::Doc(0), Point::new(x, y));
+
+    // Marquee over the visible 10–12 pt stroke strips inside the top pasteboard edge selects both.
+    let mut t = create("selection");
+    let (a, b) = (pt(80.0, pb.y0 + 1.0), pt(400.0, pb.y0 + 15.0));
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, a.x, a.y));
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, b.x, b.y));
+    let up = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, b.x, b.y));
+    let ids = match &up[..] {
+        [Action::Exec(cmd, p)] if cmd == "selection.set" => p["ids"].as_array().unwrap().clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(ids.contains(&serde_json::json!(h_line.0)), "stroke-visible line selected: {ids:?}");
+    assert!(ids.contains(&serde_json::json!(grp.0)), "stroke-visible group selected: {ids:?}");
+
+    // Marquee strictly above the pasteboard boundary rejects both clipped strokes.
+    let mut t2 = create("selection");
+    let (oa, ob) = (pt(80.0, pb.y0 - 30.0), pt(400.0, pb.y0 - 5.0));
+    t2.pointer(&cx, &PointerEvent::new(PointerKind::Down, oa.x, oa.y));
+    t2.pointer(&cx, &PointerEvent::new(PointerKind::Drag, ob.x, ob.y));
+    let up2 = t2.pointer(&cx, &PointerEvent::new(PointerKind::Up, ob.x, ob.y));
+    assert!(
+        matches!(&up2[..], [Action::Exec(cmd, p)] if cmd == "selection.set" && p["ids"].as_array().unwrap().is_empty()),
+        "off-pasteboard stroke strip must not be selected: {up2:?}"
+    );
 }

@@ -49,6 +49,7 @@ fn composer_choices_set_the_composer_and_world_ready_together() {
 #[test]
 fn a_panel_link_keeps_its_open_flyout() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("window.workspace", serde_json::json!({"name": "Advanced"})).unwrap();
     show_panel(&mut app, "stroke");
     assert_eq!(app.ui.docking_flyout.as_deref(), Some("stroke"));
     show_panel(&mut app, "stroke");
@@ -65,6 +66,15 @@ fn last_line_indent_may_be_negative() {
     for key in ["leftIndent", "rightIndent", "spaceBefore", "spaceAfter"] {
         assert_eq!(super::para_field_min(key), 0.0, "{key}");
     }
+}
+
+/// Lines alone set no drop cap: the drop cap fields bring one character with the lines, and leave
+/// characters already set alone.
+#[test]
+fn drop_cap_lines_bring_a_character_only_when_there_is_none() {
+    assert_eq!(super::drop_cap_attrs("dropCapLines", 3, true)["dropCapChars"], 1);
+    assert!(super::drop_cap_attrs("dropCapLines", 3, false).get("dropCapChars").is_none());
+    assert!(super::drop_cap_attrs("dropCapLines", 0, true).get("dropCapChars").is_none());
 }
 
 /// As InDesign's: Edit Page takes the Page tool to the page in view, and Properties sets that
@@ -266,11 +276,11 @@ fn align_panel_distribute_buttons_equalize_edge_gaps() {
     }
     app.run("selection.set", json!({"ids": ids})).unwrap();
     let mut ready = false;
-    let mut h = Harness::builder().with_context_setup(crate::framework_transform::install).with_size(vec2(260.0, 120.0)).build_ui_state(
+    let mut h = Harness::builder().with_context_setup(crate::framework_transform::install).with_size(vec2(260.0, 320.0)).build_ui_state(
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -279,7 +289,7 @@ fn align_panel_distribute_buttons_equalize_edge_gaps() {
         app,
     );
     h.run_steps(3);
-    kit::click(&mut h, &[egui::accesskit::Role::Button], "Distribute ↕", 0);
+    kit::click(&mut h, &[egui::accesskit::Role::Button], "Distribute vertical space", 0);
     h.run_steps(2);
     let bounds = |app: &DesignApp| -> Vec<designcraft_geom::Rect> {
         let doc = &app.session.active().unwrap().doc;
@@ -290,7 +300,7 @@ fn align_panel_distribute_buttons_equalize_edge_gaps() {
     assert!(((vb[1].y0 - vb[0].y1) - (vb[2].y0 - vb[1].y1)).abs() < 1e-9, "vertical gaps differ: {vb:?}");
     assert!((vb[0].y0 - 10.0).abs() < 1e-9 && (vb[2].y1 - 270.0).abs() < 1e-9, "vertical span changed: {vb:?}");
 
-    kit::click(&mut h, &[egui::accesskit::Role::Button], "Distribute ↔", 0);
+    kit::click(&mut h, &[egui::accesskit::Role::Button], "Distribute horizontal space", 0);
     h.run_steps(2);
     let mut hb = bounds(h.state());
     hb.sort_by(|a, b| a.x0.total_cmp(&b.x0));
@@ -331,4 +341,15 @@ fn relink_to_folder_asks_for_a_folder_and_relinks() {
     let rows = app.session.execute("links.list", &json!({})).unwrap();
     assert_eq!(rows[0]["status"], "ok", "{rows:?}");
     assert!(app.ui.status.contains("Relinked 1"), "status line says what happened: {:?}", app.ui.status);
+}
+
+#[test]
+fn direction_attrs_mirrors_left_right_and_justified_alignments() {
+    use designcraft_doc::Align;
+    assert_eq!(super::mirrored_align(Align::Left), Align::Right);
+    assert_eq!(super::mirrored_align(Align::Right), Align::Left);
+    assert_eq!(super::mirrored_align(Align::LeftJustified), Align::RightJustified);
+    assert_eq!(super::mirrored_align(Align::RightJustified), Align::LeftJustified);
+    assert_eq!(super::mirrored_align(Align::Center), Align::Center);
+    assert_eq!(super::mirrored_align(Align::FullyJustified), Align::FullyJustified);
 }
