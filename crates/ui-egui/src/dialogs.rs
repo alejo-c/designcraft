@@ -3635,6 +3635,8 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "frameSize" => crate::i18n::tr(&app.ui.language, "Rectangle"),
         "goToRow" => crate::i18n::tr(&app.ui.language, "Go to Row"),
         "textAnchor" => crate::i18n::tr(&app.ui.language, if d.fields.contains_key("id") { "Rename Text Anchor" } else { "New Text Anchor" }),
+        "bookmarkRename" => crate::i18n::tr(&app.ui.language, "Rename Bookmark"),
+        "hyperlinkEdit" => crate::i18n::tr(&app.ui.language, "Edit Hyperlink"),
         "goToPage" => crate::i18n::tr(&app.ui.language, "Go to Page"),
         "insertPages" => crate::i18n::tr(&app.ui.language, "Insert Pages"),
         "applyParent" => crate::i18n::tr(&app.ui.language, "Apply Parent to Pages"),
@@ -4155,9 +4157,247 @@ fn text_anchor_dialog(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) ->
     None
 }
 
+fn bookmark_rename_dialog(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) -> Option<bool> {
+    use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft_ui_widgets::display::{Shade, Text};
+    use craft_ui_widgets::form::{Field, FieldGroup};
+    use craft_ui_widgets::layout_components::Stack;
+    use craft_ui_widgets::runtime::focus::{self, FocusTarget};
+    use craft_ui_widgets::text::TextField;
+    let lang = app.ui.language.clone();
+    let name_label = crate::i18n::tr(&lang, "Name").to_owned();
+    Stack::new().id_salt("bookmark_rename_dialog").fill_width().show(ui, |ui, _| {
+        FieldGroup::new(crate::i18n::tr(&lang, "Rename Bookmark").to_owned()).show(ui, |ui, _| {
+            Field::new(name_label.clone()).id_salt("bookmark_rename_name_field").show(ui, |ui, _| {
+                let out = TextField::new(name_label.clone(), Bind::given(d.s("name")))
+                    .id_salt("bookmark_rename_name")
+                    .limit(None)
+                    .sizing(Sizing::FillWidth)
+                    .show(ui);
+                if let Some(name) = out.value() {
+                    d.fields.insert("name".into(), json!(name));
+                }
+                if d.b("focusName") && focus::request(ui.ctx(), FocusTarget::Id(out.response.id)) {
+                    d.fields.remove("focusName");
+                }
+            });
+        });
+        if let Some(error) = d.fields.get("status").and_then(Value::as_str) {
+            Text::new(crate::i18n::tr(&lang, error).to_owned()).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+        }
+    });
+    None
+}
+
+fn hyperlink_edit_dialog(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) -> Option<bool> {
+    use crate::panels::interactive::{HyperlinkKind, anchor_tree_rows};
+    use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft_ui_widgets::display::{Shade, Text};
+    use craft_ui_widgets::form::{Field, FieldGroup};
+    use craft_ui_widgets::layout_components::Stack;
+    use craft_ui_widgets::pickers::Select;
+    use craft_ui_widgets::runtime::focus::{self, FocusTarget};
+    use craft_ui_widgets::text::TextField;
+
+    let lang = app.ui.language.clone();
+    let mut kind = HyperlinkKind::from_label(&d.s("kind")).unwrap_or(HyperlinkKind::Url);
+    let page_count = app.session.active().map_or(0, |st| st.doc.page_count());
+    let pages: Vec<String> = (0..page_count).map(|i| app.session.page_label(i)).collect();
+    let mut page = (d.fields.get("page").and_then(Value::as_u64).unwrap_or(0) as usize).min(pages.len().saturating_sub(1));
+    let anchors = if kind == HyperlinkKind::TextAnchor {
+        app.session.execute("anchor.list", &json!({})).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut anchor = d.fields.get("anchor").and_then(Value::as_u64);
+    if kind == HyperlinkKind::TextAnchor && !anchors.iter().any(|a| a["id"].as_u64() == anchor) {
+        anchor = None;
+    }
+
+    let name_label = crate::i18n::tr(&lang, "Name").to_owned();
+    let link_to_label = crate::i18n::tr(&lang, "Link To").to_owned();
+    Stack::new().id_salt("hyperlink_edit_dialog").fill_width().show(ui, |ui, _| {
+        FieldGroup::new(crate::i18n::tr(&lang, "Edit Hyperlink").to_owned()).show(ui, |ui, _| {
+            Field::new(name_label.clone()).id_salt("hyperlink_edit_name_field").show(ui, |ui, _| {
+                let out = TextField::new(name_label.clone(), Bind::given(d.s("name")))
+                    .id_salt("hyperlink_edit_name")
+                    .limit(None)
+                    .sizing(Sizing::FillWidth)
+                    .show(ui);
+                if let Some(name) = out.value() {
+                    d.fields.insert("name".into(), json!(name));
+                }
+                if d.b("focusName") && focus::request(ui.ctx(), FocusTarget::Id(out.response.id)) {
+                    d.fields.remove("focusName");
+                }
+            });
+            Field::new(link_to_label.clone()).id_salt("hyperlink_edit_kind_field").show(ui, |ui, _| {
+                let kinds: Vec<_> =
+                    HyperlinkKind::ALL.iter().map(|k| Entry::new(k.label().to_owned(), crate::i18n::tr(&lang, k.label()).to_owned())).collect();
+                let out = Select::new(link_to_label.clone(), Bind::given(kind.label().to_owned()), &kinds)
+                    .id_salt("hyperlink_edit_kind")
+                    .keeps_name(true)
+                    .sizing(Sizing::FillWidth)
+                    .show(ui);
+                if let Some(next) = out.events.committed().and_then(|picked| HyperlinkKind::from_label(picked)) {
+                    kind = next;
+                }
+            });
+            match kind {
+                HyperlinkKind::Url => {
+                    let url_label = crate::i18n::tr(&lang, "URL").to_owned();
+                    Field::new(url_label.clone()).id_salt("hyperlink_edit_url_field").show(ui, |ui, _| {
+                        let out = TextField::new(url_label.clone(), Bind::given(d.s("url")))
+                            .placeholder("https://")
+                            .id_salt("hyperlink_edit_url")
+                            .limit(None)
+                            .sizing(Sizing::FillWidth)
+                            .show(ui);
+                        ui.ctx().accesskit_node_builder(out.response.id, |node| node.set_placeholder("https://"));
+                        if let Some(url) = out.value() {
+                            d.fields.insert("url".into(), json!(url));
+                        }
+                    });
+                }
+                HyperlinkKind::Email => {
+                    let email_label = crate::i18n::tr(&lang, "Email").to_owned();
+                    Field::new(email_label.clone()).id_salt("hyperlink_edit_email_field").show(ui, |ui, _| {
+                        let out = TextField::new(email_label.clone(), Bind::given(d.s("email")))
+                            .id_salt("hyperlink_edit_email")
+                            .limit(None)
+                            .sizing(Sizing::FillWidth)
+                            .show(ui);
+                        if let Some(email) = out.value() {
+                            d.fields.insert("email".into(), json!(email));
+                        }
+                    });
+                }
+                HyperlinkKind::Page => {
+                    let page_label = crate::i18n::tr(&lang, "Page").to_owned();
+                    Field::new(page_label.clone()).id_salt("hyperlink_edit_page_field").show(ui, |ui, _| {
+                        let entries: Vec<_> = pages.iter().enumerate().map(|(i, label)| Entry::new(i, label.clone())).collect();
+                        let out = Select::new(page_label.clone(), Bind::given(page), &entries)
+                            .id_salt("hyperlink_edit_page")
+                            .keeps_name(true)
+                            .sizing(Sizing::FillWidth)
+                            .show(ui);
+                        if let Some(&next) = out.events.committed() {
+                            page = next;
+                        }
+                    });
+                }
+                HyperlinkKind::TextAnchor => {
+                    let anchor_label = crate::i18n::tr(&lang, "Text Anchor").to_owned();
+                    Field::new(anchor_label.clone()).id_salt("hyperlink_edit_anchor_field").show(ui, |ui, _| {
+                        let entries: Vec<_> = anchor_tree_rows(&anchors)
+                            .into_iter()
+                            .map(|row| {
+                                let name = anchors[row.index]["name"].as_str().unwrap_or("");
+                                let label = format!("{}{name}", "  ".repeat(row.depth));
+                                Entry::new(Some(row.id), label)
+                            })
+                            .collect();
+                        let out = Select::new(anchor_label.clone(), Bind::given(anchor), &entries)
+                            .id_salt("hyperlink_edit_anchor")
+                            .keeps_name(true)
+                            .placeholder(crate::i18n::tr(&lang, "Select text anchor").to_owned())
+                            .sizing(Sizing::FillWidth)
+                            .show(ui);
+                        if let Some(&next) = out.events.committed() {
+                            anchor = next;
+                        }
+                    });
+                }
+            }
+        });
+        if let Some(error) = d.fields.get("status").and_then(Value::as_str) {
+            Text::new(crate::i18n::tr(&lang, error).to_owned()).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+        }
+    });
+
+    d.fields.insert("kind".into(), json!(kind.label()));
+    d.fields.insert("page".into(), json!(page));
+    d.fields.insert("anchor".into(), anchor.map_or(Value::Null, |a| json!(a)));
+    None
+}
+
+fn confirm_bookmark_rename(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let result = (|| {
+        let same_doc = app.session.active().is_some_and(|st| {
+            Some(st.uid) == d.fields.get("uid").and_then(Value::as_u64)
+                && Some(st.identity_epoch) == d.fields.get("identityEpoch").and_then(Value::as_u64)
+        });
+        if !same_doc {
+            return Err("The active document has changed".into());
+        }
+        let path = d.fields.get("path").cloned().ok_or("Missing bookmark")?;
+        app.run("bookmark.rename", json!({"path": path, "name": d.s("name")}))
+    })();
+    if let Err(error) = &result {
+        let mut d = d;
+        d.fields.insert("status".into(), json!(error));
+        d.announce_status = true;
+        app.ui.dialog = Some(d);
+    }
+    result
+}
+
+fn confirm_hyperlink_edit(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let result = (|| {
+        use crate::panels::interactive::{HyperlinkKind, normalize_email};
+        let same_doc = app.session.active().is_some_and(|st| {
+            Some(st.uid) == d.fields.get("uid").and_then(Value::as_u64)
+                && Some(st.identity_epoch) == d.fields.get("identityEpoch").and_then(Value::as_u64)
+        });
+        if !same_doc {
+            return Err("The active document has changed".into());
+        }
+        let id = d.fields.get("id").cloned().ok_or("Missing hyperlink")?;
+        let raw_name = d.s("name");
+        let name = raw_name.trim();
+        if name.is_empty() {
+            return Err("Name cannot be empty".into());
+        }
+        let kind = HyperlinkKind::from_label(&d.s("kind")).unwrap_or(HyperlinkKind::Url);
+        let mut params = json!({"id": id, "name": name});
+        match kind {
+            HyperlinkKind::Url => {
+                let raw_url = d.s("url");
+                let trimmed = raw_url.trim();
+                match trimmed.strip_prefix("mailto:") {
+                    Some(email) => params["email"] = json!(email),
+                    None => params["url"] = json!(trimmed),
+                }
+            }
+            HyperlinkKind::Email => {
+                let raw_email = d.s("email");
+                params["email"] = json!(normalize_email(&raw_email));
+            }
+            HyperlinkKind::Page => {
+                let page = d.fields.get("page").and_then(Value::as_u64).unwrap_or(0);
+                params["page"] = json!(page + 1);
+            }
+            HyperlinkKind::TextAnchor => {
+                let anchor = d.fields.get("anchor").and_then(Value::as_u64).ok_or("Select text anchor")?;
+                params["anchor"] = json!(anchor);
+            }
+        }
+        app.run("hyperlink.edit", params)
+    })();
+    if let Err(error) = &result {
+        let mut d = d;
+        d.fields.insert("status".into(), json!(error));
+        d.announce_status = true;
+        app.ui.dialog = Some(d);
+    }
+    result
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
+        "bookmarkRename" => confirm_bookmark_rename(app, d),
+        "hyperlinkEdit" => confirm_hyperlink_edit(app, d),
         "textAnchor" => {
             let result = (|| {
                 if app.session.active().map(|st| st.uid) != d.fields.get("uid").and_then(Value::as_u64) {

@@ -264,6 +264,8 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "updateLink" => Some(simple_forms::UPDATE_LINK),
         "newWorkspace" => Some(simple_forms::NEW_WORKSPACE),
         "textAnchor" => Some(Form::new(super::text_anchor_dialog).width(380.0)),
+        "bookmarkRename" => Some(Form::new(super::bookmark_rename_dialog).width(380.0)),
+        "hyperlinkEdit" => Some(Form::new(super::hyperlink_edit_dialog).width(380.0)),
         "frameSize" => Some(simple_forms::FRAME_SIZE),
         "goToRow" => Some(simple_forms::GO_TO_ROW),
         "goToPage" => Some(simple_forms::GO_TO_PAGE),

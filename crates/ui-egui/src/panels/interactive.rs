@@ -100,7 +100,7 @@ fn collect_bookmarked_anchors(bookmarks: &[Value], out: &mut HashSet<u64>) {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum HyperlinkKind {
+pub(crate) enum HyperlinkKind {
     #[default]
     Url,
     Email,
@@ -109,15 +109,19 @@ enum HyperlinkKind {
 }
 
 impl HyperlinkKind {
-    const ALL: [Self; 4] = [Self::Url, Self::Email, Self::Page, Self::TextAnchor];
+    pub(crate) const ALL: [Self; 4] = [Self::Url, Self::Email, Self::Page, Self::TextAnchor];
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Url => "URL",
             Self::Email => "Email",
             Self::Page => "Page",
             Self::TextAnchor => "Text Anchor",
         }
+    }
+
+    pub(crate) fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.label() == label)
     }
 }
 
@@ -130,7 +134,7 @@ struct HyperlinkPanelState {
     anchor: Option<u64>,
 }
 
-fn normalize_email(input: &str) -> &str {
+pub(crate) fn normalize_email(input: &str) -> &str {
     let trimmed = input.trim();
     if trimmed.as_bytes().get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"mailto:")) { trimmed[7..].trim_start() } else { trimmed }
 }
@@ -274,14 +278,39 @@ fn hyperlink_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
             ),
         );
     }
+    let doc_epoch = app.session.active().map(|d| d.identity_epoch);
     for h in list {
         let hid = h["id"].clone();
         Row::new().id_salt(("hyperlink", framework::document(app), hid.to_string())).fill_width().show(ui, |ui, _| {
             let name = h["name"].as_str().unwrap_or("").to_owned();
-            if framework::name_button(ui, "hyperlink_source", name, dest_text(app, &h["dest"])) {
+            if framework::name_button(ui, "hyperlink_source", name.clone(), dest_text(app, &h["dest"])) {
                 let _ = app.run("hyperlink.goToSource", json!({"id": hid}));
             }
-            if framework::row_action(app, ui, ("hyperlink", hid.to_string()), "hyperlink.delete", ("Delete", None), true, None) {
+            if framework::row_icon_action(app, ui, ("hyperlink", hid.to_string()), "hyperlink.edit", "tool-pencil", "Edit", true) {
+                let dest = &h["dest"];
+                let (kind, url, email, page, anchor) = match dest["kind"].as_str() {
+                    Some("email") => (HyperlinkKind::Email, String::new(), dest["value"].as_str().unwrap_or("").to_owned(), 0usize, Value::Null),
+                    Some("page") => (HyperlinkKind::Page, String::new(), String::new(), dest["value"].as_u64().unwrap_or(0) as usize, Value::Null),
+                    Some("anchor") => (HyperlinkKind::TextAnchor, String::new(), String::new(), 0usize, dest["value"].clone()),
+                    _ => (HyperlinkKind::Url, dest["value"].as_str().unwrap_or("").to_owned(), String::new(), 0usize, Value::Null),
+                };
+                app.ui.dialog = Some(crate::dialogs::Dialog::new(
+                    "hyperlinkEdit",
+                    json!({
+                        "id": hid,
+                        "name": name,
+                        "kind": kind.label(),
+                        "url": url,
+                        "email": email,
+                        "page": page,
+                        "anchor": anchor,
+                        "uid": doc_uid,
+                        "identityEpoch": doc_epoch,
+                        "focusName": true
+                    }),
+                ));
+            }
+            if framework::row_icon_action(app, ui, ("hyperlink", hid.to_string()), "hyperlink.delete", "trash", "Delete", true) {
                 let _ = app.run("hyperlink.delete", json!({"id": hid}));
             }
         });
@@ -359,23 +388,16 @@ fn bookmark_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
         );
     }
     let doc_uid = app.session.active().map(|d| d.uid);
-    let draft_key = egui::Id::unique(("bookmark_rename_draft", doc_uid));
-    let mut active_draft: Option<(Vec<usize>, String)> = ui.data(|d| d.get_temp(draft_key));
+    let doc_epoch = app.session.active().map(|d| d.identity_epoch);
     let has_hierarchy = list.iter().any(|b| b["children"].as_array().is_some_and(|c| !c.is_empty()));
 
     struct BookmarkTreeCtx {
         has_hierarchy: bool,
         doc_uid: Option<u64>,
+        doc_epoch: Option<u64>,
     }
 
-    fn render_bookmarks(
-        app: &mut DesignApp,
-        ui: &mut egui::Ui,
-        items: &[Value],
-        prefix: &[usize],
-        ctx: &BookmarkTreeCtx,
-        active_draft: &mut Option<(Vec<usize>, String)>,
-    ) {
+    fn render_bookmarks(app: &mut DesignApp, ui: &mut egui::Ui, items: &[Value], prefix: &[usize], ctx: &BookmarkTreeCtx) {
         let depth = prefix.len();
         let t = Tokens::get(ui.ctx());
         for (i, b) in items.iter().enumerate() {
@@ -431,58 +453,38 @@ fn bookmark_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
                             crate::canvas::go_to_page(app, page);
                         }
                     }
-                    if framework::row_action(app, ui, (&path, name, page), "bookmark.delete", ("Delete", None), true, None) {
+                    if framework::row_icon_action(app, ui, (&path, name, page), "bookmark.rename", "tool-pencil", "Rename", true) {
+                        app.ui.dialog = Some(crate::dialogs::Dialog::new(
+                            "bookmarkRename",
+                            json!({
+                                "path": path,
+                                "name": name,
+                                "uid": ctx.doc_uid,
+                                "identityEpoch": ctx.doc_epoch,
+                                "focusName": true
+                            }),
+                        ));
+                    }
+                    if framework::row_icon_action(app, ui, (&path, name, page), "bookmark.delete", "trash", "Delete", true) {
                         let params = if path.len() == 1 { json!({"index": path[0]}) } else { json!({"path": path}) };
                         let _ = app.run("bookmark.delete", params);
-                        *active_draft = None;
-                    }
-                    if framework::row_action(app, ui, (&path, name, page), "bookmark.rename", ("Rename", None), true, None) {
-                        *active_draft = Some((path.clone(), name.to_string()));
                     }
                 });
-                if active_draft.as_ref().is_some_and(|(p, _)| *p == path) {
-                    let mut draft_name = active_draft.as_ref().map(|(_, n)| n.clone()).unwrap_or_default();
-                    let mut close = false;
-                    let label = crate::rtl::label(ui, crate::i18n::tr(&app.ui.language, "Name"));
-                    ui.add(egui::TextEdit::singleline(&mut draft_name).desired_width(170.0)).labelled_by(label.id);
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(!draft_name.trim().is_empty(), egui::Button::new(crate::i18n::tr(&app.ui.language, "Save"))).clicked() {
-                            match app.run("bookmark.rename", json!({"path": path, "name": draft_name})) {
-                                Ok(_) => close = true,
-                                Err(e) => app.status_error("Bookmarks", e),
-                            }
-                        }
-                        close |= ui.button(crate::i18n::tr(&app.ui.language, "Cancel")).clicked();
-                    });
-                    if close {
-                        *active_draft = None;
-                    } else {
-                        *active_draft = Some((path.clone(), draft_name));
-                    }
-                }
             });
             if has_children && open {
-                render_bookmarks(app, ui, children, &path, ctx, active_draft);
+                render_bookmarks(app, ui, children, &path, ctx);
             }
         }
     }
 
-    let ctx = BookmarkTreeCtx { has_hierarchy, doc_uid };
-    render_bookmarks(app, ui, &list, &[], &ctx, &mut active_draft);
-    ui.data_mut(|d| match active_draft {
-        Some(draft) => {
-            d.insert_temp(draft_key, draft);
-        }
-        None => {
-            d.remove::<(Vec<usize>, String)>(draft_key);
-        }
-    });
+    let ctx = BookmarkTreeCtx { has_hierarchy, doc_uid, doc_epoch };
+    render_bookmarks(app, ui, &list, &[], &ctx);
 }
 
 #[cfg(test)]
 mod bookmark_name_tests {
     use super::*;
-    use egui_kittest::Harness;
+    use egui_kittest::{Harness, kittest::Queryable};
 
     #[test]
     fn panel_renames_bookmarks_with_undo() {
@@ -492,21 +494,60 @@ mod bookmark_name_tests {
         app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 8})).unwrap();
         app.run("bookmark.add", json!({"name": "Original"})).unwrap();
         let mut h = Harness::builder()
-            .with_context_setup(crate::framework_transform::install)
+            .with_context_setup(|ctx| {
+                crate::framework_transform::install(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
             .with_size(egui::vec2(500.0, 500.0))
-            .build_ui_state(|ui, app| bookmarks(app, ui), app);
+            .build_ui_state(
+                |ui, app| {
+                    bookmarks(app, ui);
+                    crate::dialogs::show(app, ui.ctx());
+                },
+                app,
+            );
         kit::steps(&mut h, 3);
+        let name = h.get_by_label("Original").rect();
+        let rename = h.get_by_label("Rename").rect();
+        let delete = h.get_by_label("Delete").rect();
+        assert!(name.right() <= rename.left() && rename.right() <= delete.left());
+        assert!(name.y_range().contains(rename.center().y) && name.y_range().contains(delete.center().y));
         panel_click(&mut h, "Rename");
         kit::steps(&mut h, 3);
-        panel_click(&mut h, "Name");
+        let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name");
+        assert_eq!(field.value().as_deref(), Some("Original"));
+        assert!(field.is_focused());
         kit::key(&mut h, egui::Key::A, egui::Modifiers::COMMAND);
         kit::event(&mut h, egui::Event::Text("Introduction".into()));
+        kit::key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
         kit::steps(&mut h, 3);
-        panel_click(&mut h, "Save");
-        kit::steps(&mut h, 3);
+        assert!(h.state().ui.dialog.is_none());
         assert_eq!(h.state().session.doc().unwrap().doc.bookmarks[0].name, "Introduction");
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert_eq!(h.state().session.doc().unwrap().doc.bookmarks[0].name, "Original");
+
+        let rename_rect = h.get_by_role_and_label(egui::accesskit::Role::Button, "Rename").rect();
+        panel_click_rect(&mut h, rename_rect);
+        kit::steps(&mut h, 3);
+        kit::key(&mut h, egui::Key::A, egui::Modifiers::COMMAND);
+        kit::key(&mut h, egui::Key::Backspace, egui::Modifiers::NONE);
+        kit::key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+        kit::steps(&mut h, 3);
+        assert!(h.state().ui.dialog.is_some());
+        assert_eq!(h.state().session.doc().unwrap().doc.bookmarks[0].name, "Original");
+        kit::key(&mut h, egui::Key::Escape, egui::Modifiers::NONE);
+        kit::steps(&mut h, 3);
+        assert!(h.state().ui.dialog.is_none());
+
+        panel_click_rect(&mut h, rename_rect);
+        kit::steps(&mut h, 3);
+        let first_uid = h.state().session.active().unwrap().uid;
+        h.state_mut().run("file.new", json!({})).unwrap();
+        kit::steps(&mut h, 2);
+        kit::key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+        kit::steps(&mut h, 3);
+        assert!(h.state().ui.dialog.is_some());
+        assert_eq!(h.state().session.documents().iter().find(|d| d.uid == first_uid).unwrap().doc.bookmarks[0].name, "Original");
     }
 }
 
@@ -1247,9 +1288,11 @@ mod interactive_panel_tests {
                 );
             kit::steps(&mut h, 3);
             let delete = h.get_by_label("Delete");
+            let edit = h.get_by_label(if is_bookmark { "Rename" } else { "Edit" });
             let name_button = h.get_by_label(name);
             assert!(delete.rect().right() <= h.ctx.content_rect().right(), "{list}: {:?}", delete.rect());
-            assert!(name_button.rect().right() <= delete.rect().left(), "{list}: {:?}", name_button.rect());
+            assert!(name_button.rect().right() <= edit.rect().left(), "{list}: {:?}", name_button.rect());
+            assert!(edit.rect().right() <= delete.rect().left(), "{list}: {:?}", edit.rect());
             assert!(h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(text)
                 if text.galley.job.text.strip_suffix('…').is_some_and(|prefix| !prefix.is_empty() && name.starts_with(prefix) && prefix.len() < name.len())
                     && text.galley.size().x <= name_button.rect().width())));
@@ -1320,7 +1363,7 @@ mod framework {
     use crate::DesignApp;
     use craft_theme::ControlSize;
     use craft_theme::Srgba;
-    use craft_ui_widgets::buttons::{Button, Link};
+    use craft_ui_widgets::buttons::{Button, IconButton, Link};
     use craft_ui_widgets::choice::Checkbox;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
     use craft_ui_widgets::display::{Divider, Icon, Shade, Text};
@@ -1378,6 +1421,30 @@ mod framework {
             (label, None) => tr(lang, label),
         };
         action(ui, id, caption, enabled, true, tip.map(|tip| tr(lang, tip)))
+    }
+
+    /// A row's icon action, bound to the document state, its command and the row's target.
+    pub(super) fn row_icon_action(
+        app: &DesignApp,
+        ui: &mut egui::Ui,
+        target: impl std::hash::Hash + std::fmt::Debug,
+        command: &str,
+        icon: &'static str,
+        label: &str,
+        enabled: bool,
+    ) -> bool {
+        let id = ui.make_persistent_id(("interactive_compact_action", document(app), command, target));
+        let caption = tr(&app.ui.language, label);
+        IconButton::new(IconSpec::svg(crate::icons::id(icon)))
+            .id(id)
+            .label(caption.clone())
+            .tooltip(caption)
+            .size(ControlSize::Sm)
+            .variant(Variant::GHOST)
+            .enabled(enabled)
+            .show(ui)
+            .clicked()
+            && enabled
     }
 
     /// A row's name: a button at the reading start that takes the row's free width.
@@ -2018,6 +2085,133 @@ mod hyperlink_panel_tests {
         assert!(h.get_by_label("New").accesskit_node().is_disabled());
         assert_eq!(dest_text(h.state(), &dest_json), "Missing text anchor");
     }
+
+    #[test]
+    fn panel_edits_hyperlink_name_and_destinations_with_undo() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"pages": 3})).unwrap();
+        let text_frame = app.run("frame.create", json!({"rect": [72, 200, 300, 360], "content": "text", "text": "Heading"})).unwrap();
+        app.run("text.select", json!({"story": text_frame["story"], "anchor": 0, "focus": 0})).unwrap();
+        let anchor = app.run("anchor.create", json!({"name": "Heading"})).unwrap();
+        let anchor_id = anchor["id"].as_u64().unwrap();
+        let target = app.run("frame.create", json!({"rect": [72, 72, 240, 160]})).unwrap();
+        app.run("hyperlink.create", json!({"ids": [target["id"]], "url": "https://a.example", "name": "Site"})).unwrap();
+
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework_transform::install(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_size(egui::vec2(500.0, 500.0))
+            .build_ui_state(
+                |ui, app| {
+                    hyperlinks(app, ui);
+                    crate::dialogs::show(app, ui.ctx());
+                },
+                app,
+            );
+        kit::steps(&mut h, 3);
+
+        let name = h.get_by_label("Site").rect();
+        let edit = h.get_by_label("Edit").rect();
+        let delete = h.get_by_label("Delete").rect();
+        assert!(name.right() <= edit.left() && edit.right() <= delete.left());
+        assert!(name.y_range().contains(edit.center().y) && name.y_range().contains(delete.center().y));
+
+        panel_click(&mut h, "Edit");
+        kit::steps(&mut h, 3);
+        let name_field = h.get_by_role_and_label(Role::TextInput, "Name");
+        assert_eq!(name_field.value().as_deref(), Some("Site"));
+        assert!(name_field.is_focused());
+        kit::key(&mut h, egui::Key::A, egui::Modifiers::COMMAND);
+        kit::event(&mut h, egui::Event::Text("Docs".into()));
+        let url_rect = h.get_all_by_role_and_label(Role::TextInput, "URL").last().unwrap().rect();
+        panel_click_rect(&mut h, url_rect);
+        kit::key(&mut h, egui::Key::A, egui::Modifiers::COMMAND);
+        kit::event(&mut h, egui::Event::Text("https://b.example".into()));
+        kit::key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+        kit::steps(&mut h, 3);
+        assert!(h.state().ui.dialog.is_none());
+        let link = &h.state().session.doc().unwrap().doc.hyperlinks[0];
+        assert_eq!(link.name, "Docs");
+        assert_eq!(link.dest, HyperlinkDest::Url("https://b.example".into()));
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        let link = &h.state().session.doc().unwrap().doc.hyperlinks[0];
+        assert_eq!(link.name, "Site");
+        assert_eq!(link.dest, HyperlinkDest::Url("https://a.example".into()));
+
+        panel_click(&mut h, "Edit");
+        kit::steps(&mut h, 3);
+        let link_to_rect = h.get_all_by_label("Link To").last().unwrap().rect();
+        panel_click_rect(&mut h, link_to_rect);
+        kit::steps(&mut h, 2);
+        panel_click(&mut h, "Email");
+        kit::steps(&mut h, 2);
+        let email_rect = h.get_all_by_role_and_label(Role::TextInput, "Email").last().unwrap().rect();
+        panel_click_rect(&mut h, email_rect);
+        kit::event(&mut h, egui::Event::Text("mailto:info@example.com".into()));
+        kit::key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+        kit::steps(&mut h, 3);
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(h.state().session.doc().unwrap().doc.hyperlinks[0].dest, HyperlinkDest::Email("info@example.com".into()));
+
+        panel_click(&mut h, "Edit");
+        kit::steps(&mut h, 3);
+        let link_to_rect = h.get_all_by_label("Link To").last().unwrap().rect();
+        panel_click_rect(&mut h, link_to_rect);
+        kit::steps(&mut h, 2);
+        panel_click(&mut h, "Page");
+        kit::steps(&mut h, 2);
+        let page_rect = h.get_all_by_label("Page").last().unwrap().rect();
+        panel_click_rect(&mut h, page_rect);
+        kit::steps(&mut h, 2);
+        panel_click(&mut h, "2");
+        kit::steps(&mut h, 2);
+        panel_click(&mut h, "OK");
+        kit::steps(&mut h, 3);
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(h.state().session.doc().unwrap().doc.hyperlinks[0].dest, HyperlinkDest::Page(1));
+
+        panel_click(&mut h, "Edit");
+        kit::steps(&mut h, 3);
+        let link_to_rect = h.get_all_by_label("Link To").last().unwrap().rect();
+        panel_click_rect(&mut h, link_to_rect);
+        kit::steps(&mut h, 2);
+        panel_click(&mut h, "Text Anchor");
+        kit::steps(&mut h, 2);
+        let anchor_rect = h.get_all_by_label("Text Anchor").last().unwrap().rect();
+        panel_click_rect(&mut h, anchor_rect);
+        kit::steps(&mut h, 2);
+        panel_click(&mut h, "Heading");
+        kit::steps(&mut h, 2);
+        panel_click(&mut h, "OK");
+        kit::steps(&mut h, 3);
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(h.state().session.doc().unwrap().doc.hyperlinks[0].dest, HyperlinkDest::Anchor(anchor_id));
+
+        let edit_rect = h.get_by_role_and_label(Role::Button, "Edit").rect();
+        panel_click_rect(&mut h, edit_rect);
+        kit::steps(&mut h, 3);
+        kit::key(&mut h, egui::Key::A, egui::Modifiers::COMMAND);
+        kit::key(&mut h, egui::Key::Backspace, egui::Modifiers::NONE);
+        panel_click(&mut h, "OK");
+        kit::steps(&mut h, 3);
+        assert!(h.state().ui.dialog.is_some());
+        assert_eq!(h.state().session.doc().unwrap().doc.hyperlinks[0].name, "Site");
+        kit::key(&mut h, egui::Key::Escape, egui::Modifiers::NONE);
+        kit::steps(&mut h, 3);
+        assert!(h.state().ui.dialog.is_none());
+
+        panel_click_rect(&mut h, edit_rect);
+        kit::steps(&mut h, 3);
+        let first_uid = h.state().session.active().unwrap().uid;
+        h.state_mut().run("file.new", json!({})).unwrap();
+        kit::steps(&mut h, 2);
+        panel_click(&mut h, "OK");
+        kit::steps(&mut h, 3);
+        assert!(h.state().ui.dialog.is_some());
+        assert_eq!(h.state().session.documents().iter().find(|d| d.uid == first_uid).unwrap().doc.hyperlinks[0].name, "Site");
+    }
 }
 #[cfg(test)]
 mod ui223_interactive_actions_tests {
@@ -2483,7 +2677,7 @@ mod ui223_interactive_actions_tests {
             .elements
             .iter()
             .find(|element| {
-                element.component == "Button"
+                matches!(element.component, "Button" | "IconButton")
                     && element.part.is_none()
                     && element.rect.y_range().contains(y)
                     && element.facts.as_ref().and_then(|facts| facts.name.as_deref()) == Some(caption)
