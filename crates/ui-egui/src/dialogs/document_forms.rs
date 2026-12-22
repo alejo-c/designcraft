@@ -3,9 +3,9 @@
 //! the document and its undo steps are what the native windows made.
 
 use super::find_forms::picker;
-use super::frame_forms::{captioned, check, field, message, select, text, text_chars};
+use super::frame_forms::{captioned, check, field, message, select, text};
 use super::framework::Form;
-use super::{Bound, Dialog, FILE_INFO_FIELDS, SETUP_EDGES, load_color_profile};
+use super::{Bound, Dialog, SETUP_EDGES, load_color_profile};
 use crate::DesignApp;
 use craft_behavior::ColumnWidth;
 use craft_ui_panels::sections::{GroupBox, Section};
@@ -30,8 +30,6 @@ pub(crate) const COLOR_SETTINGS: Form = Form::new(color_settings);
 pub(crate) const DOCUMENT_SETUP: Form = Form::new(document_setup);
 /// Adjust Layout.
 pub(crate) const ADJUST_LAYOUT: Form = Form::new(adjust_layout);
-/// File Info.
-pub(crate) const FILE_INFO: Form = Form::new(file_info);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Color Settings
@@ -430,37 +428,6 @@ fn adjust_layout(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
         let err = d.s("error");
         if !err.is_empty() {
             message(ui, &err);
-        }
-    });
-    None
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// File Info
-
-/// How many characters wide File Info's fields ask to be: a title, a URL or a notice fits without scrolling.
-const FILE_INFO_CHARS: u16 = 40;
-
-fn file_info(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
-    let lang = app.ui.language.clone();
-    FieldGroup::new(crate::i18n::tr(&lang, "File Info").to_string()).id_salt("file_info").show(ui, |ui, _| {
-        for (key, caption) in FILE_INFO_FIELDS {
-            let label = crate::i18n::tr(&lang, caption).to_string();
-            field(ui, &label, key, |ui| {
-                if key == "description" {
-                    let out = TextField::new(label.clone(), Bind::given(d.s(key)))
-                        .lines(3)
-                        .width_chars(FILE_INFO_CHARS)
-                        .limit(None::<usize>)
-                        .id_salt(("file_info_text", key))
-                        .show(ui);
-                    if let Some(next) = out.events.landed().filter(|next| **next != d.s(key)).cloned() {
-                        d.fields.insert(key.into(), Value::String(next));
-                    }
-                } else {
-                    text_chars(ui, d, key, &label, true, FILE_INFO_CHARS);
-                }
-            });
         }
     });
     None

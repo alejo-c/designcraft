@@ -1,6 +1,6 @@
 use super::common::{tf, to_path};
 use super::images::ImageContentCache;
-use super::metadata::file_info_metadata;
+use super::metadata::{apply_extended_metadata, file_info_metadata};
 use super::pipeline::print_color;
 use super::*;
 
@@ -223,6 +223,9 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
     }
     let mut warnings = ex.warnings;
     bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), Standard::None, &mut warnings)?;
+    if let Some(b) = apply_extended_metadata(&bytes, doc, Standard::None, opts.title.as_deref()) {
+        bytes = b;
+    }
     warnings.dedup();
     Ok(ExportReport { bytes, pages: pairs.len(), warnings })
 }

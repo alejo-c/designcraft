@@ -2196,6 +2196,137 @@ fn file_info_is_written_into_the_pdf_metadata() {
     }
 }
 
+#[test]
+fn extended_file_info_writes_info_catalog_xmp_and_pdfa_extensions() {
+    use craft_pdf::syntax::{
+        Pdf,
+        object::{Dict, Name, Stream},
+    };
+    use designcraft_doc::file_info::{CopyrightStatus, CustomXmpProperty, CustomXmpValue, PdfAExtensionMode, TrappedStatus};
+
+    let mut d = doc_with_text("Article");
+    let info = &mut d.file_info;
+    info.document_title = "Standards-Compliant PDF Metadata".into();
+    info.title_lang.insert("es".into(), "Metadatos PDF".into());
+    info.author = "Jane Doe; José García".into();
+    info.description = "Full article abstract.".into();
+    info.description_lang.insert("es".into(), "Resumen completo.".into());
+    info.keywords = vec!["pdf".into(), "xmp".into()];
+    info.languages = vec!["en".into(), "es".into()];
+    info.creator_tool = "DesignCraft Studio".into();
+    info.producer = "DesignCraft PDF".into();
+    info.creation_date = "2025-05-01T12:00:00Z".into();
+    info.modification_date = "2025-05-02T15:30:00Z".into();
+    info.trapped = TrappedStatus::False;
+
+    info.copyright_status = CopyrightStatus::Copyrighted;
+    info.copyright_notice = "© 2025 The Authors".into();
+    info.copyright_info_url = "https://creativecommons.org/licenses/by/4.0/".into();
+    info.usage_terms = "Attribution required".into();
+    info.owners = vec!["Open Science Press".into()];
+    info.certificate = "https://example.org/cert".into();
+    info.free_to_read = true;
+    info.free_to_read_start_date = "2025-03-15".into();
+
+    info.publication_name = "Journal of Document Engineering".into();
+    info.section = "Original Research".into();
+    info.publishers = vec!["Open Science Press".into()];
+    info.doi = "https://doi.org/10.1234/jde.2025.001".into();
+    info.url = "https://journal.example.org/articles/001".into();
+    info.issn = "1234-5678".into();
+    info.e_issn = "8765-4321".into();
+    info.isbn = "978-3-16-148410-0".into();
+    info.volume = "12".into();
+    info.issue = "3".into();
+    info.starting_page = "10".into();
+    info.ending_page = "25".into();
+    info.publication_date = "2025-03-15".into();
+    info.cover_display_date = "Spring 2025".into();
+
+    info.contributors = vec!["Editor One".into()];
+    info.source = "Manuscript 001".into();
+    info.relations = vec!["https://example.org/dataset".into()];
+    info.coverage = "Global".into();
+    info.types = vec!["Text".into(), "Article".into()];
+    info.base_url = "https://journal.example.org/".into();
+    info.label = "Final".into();
+    info.rating = Some(5);
+    info.nickname = "JDE-001".into();
+    info.xmp_identifiers = vec!["urn:jde:2025:001".into()];
+    info.original_document_id = "uuid:orig-1234".into();
+    info.version_id = "2.0".into();
+
+    info.custom_properties.insert("Project Code".into(), "PX-42".into());
+    info.custom_namespaces.insert("acme".into(), "https://ns.acme.example/pdf/1.0/".into());
+    info.xmp_custom_properties.push(CustomXmpProperty { prefix: "acme".into(), name: "Approved".into(), value: CustomXmpValue::Bool(true) });
+    info.xmp_custom_properties.push(CustomXmpProperty { prefix: "acme".into(), name: "Revision".into(), value: CustomXmpValue::Integer(3) });
+    info.xmp_custom_properties.push(CustomXmpProperty {
+        prefix: "acme".into(),
+        name: "Reviewers".into(),
+        value: CustomXmpValue::Seq(vec!["Alice".into(), "Bob".into()]),
+    });
+    info.pdfa_extensions = PdfAExtensionMode::Auto;
+
+    let bytes =
+        export_pdf(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfA2b, created: Some(1_700_000_000), ..Default::default() }).unwrap();
+    let pdf = Pdf::new(bytes.clone()).unwrap();
+    let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
+    assert_eq!(
+        catalog.get::<craft_pdf::syntax::object::String<'_>>(b"Lang").map(|s| String::from_utf8_lossy(s.as_bytes()).into_owned()).as_deref(),
+        Some("en")
+    );
+    assert_eq!(crate::pdfx::info_text(&bytes, &pdf, b"Creator").as_deref(), Some("DesignCraft Studio"));
+    assert_eq!(crate::pdfx::info_text(&bytes, &pdf, b"Producer").as_deref(), Some("DesignCraft PDF"));
+    assert_eq!(crate::pdfx::info_text(&bytes, &pdf, b"CreationDate").as_deref(), Some("D:20250501120000Z"));
+    assert_eq!(crate::pdfx::info_text(&bytes, &pdf, b"ModDate").as_deref(), Some("D:20250502153000Z"));
+    assert_eq!(crate::pdfx::info_text(&bytes, &pdf, b"Project Code").as_deref(), Some("PX-42"));
+
+    let info_ref = crate::optional_content::trailer_at(
+        &bytes,
+        crate::transitions::int_after(&String::from_utf8_lossy(&bytes[crate::transitions::rfind(&bytes, b"startxref").unwrap()..]), "startxref")
+            .unwrap(),
+    )
+    .and_then(|t| t.get_ref(b"Info"))
+    .unwrap();
+    let info_dict = pdf.xref().get::<Dict<'_>>(info_ref.into()).unwrap();
+    assert_eq!(info_dict.get::<Name<'_>>(b"Trapped").as_deref(), Some(b"False".as_slice()));
+
+    let xmp_bytes = catalog.get::<Stream<'_>>(b"Metadata").unwrap().decoded().unwrap().into_owned();
+    let xmp = String::from_utf8_lossy(&xmp_bytes);
+    assert!(craft_xml::Options::default().strict().parse(&xmp_bytes).is_ok(), "XMP must be strict valid XML: {xmp}");
+    for expected in [
+        "xml:lang=\"es\">Metadatos PDF</rdf:li>",
+        "xml:lang=\"es\">Resumen completo.</rdf:li>",
+        "<dc:subject>",
+        "<dc:language>",
+        "<dc:identifier>doi:10.1234/jde.2025.001</dc:identifier>",
+        "<prism:publicationName>Journal of Document Engineering</prism:publicationName>",
+        "<prism:aggregationType>journal</prism:aggregationType>",
+        "<prism:doi>10.1234/jde.2025.001</prism:doi>",
+        "<prism:volume>12</prism:volume>",
+        "<prism:number>3</prism:number>",
+        "<xmpRights:Marked>True</xmpRights:Marked>",
+        "<xmpRights:WebStatement>https://creativecommons.org/licenses/by/4.0/</xmpRights:WebStatement>",
+        "<cc:license rdf:resource=\"https://creativecommons.org/licenses/by/4.0/\"/>",
+        "<ali:license_ref>https://creativecommons.org/licenses/by/4.0/</ali:license_ref>",
+        "<ali:free_to_read start_date=\"2025-03-15\"/>",
+        "<xmp:Rating>5</xmp:Rating>",
+        "<xmpMM:OriginalDocumentID>uuid:orig-1234</xmpMM:OriginalDocumentID>",
+        "<xmpMM:VersionID>2.0</xmpMM:VersionID>",
+        "<pdfx:Project\u{2182}0020Code>PX-42</pdfx:Project\u{2182}0020Code>",
+        "<acme:Approved>True</acme:Approved>",
+        "<acme:Revision>3</acme:Revision>",
+        "<acme:Reviewers><rdf:Seq><rdf:li>Alice</rdf:li><rdf:li>Bob</rdf:li></rdf:Seq></acme:Reviewers>",
+        "<pdfaExtension:schemas>",
+    ] {
+        assert!(xmp.contains(expected), "XMP missing `{expected}`:\n{xmp}");
+    }
+
+    let x4 = export_pdf(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfX4, created: Some(1_700_000_000), ..Default::default() }).unwrap();
+    let issues = check_pdfx4(&x4);
+    assert!(issues.is_empty(), "PDF/X-4 issues: {issues:?}");
+}
+
 /// A swatch applied to a placed greyscale image colours it (#1094): the image's darkness is the
 /// coverage of the swatch, so a spot swatch prints on its own plate. A colour image, or a swatch
 /// that no longer exists, exports as the image itself.

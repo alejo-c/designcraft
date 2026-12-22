@@ -17,6 +17,7 @@ pub(crate) use color_forms::COLOR_SETTINGS_LOCK;
 mod command_form;
 pub(crate) mod document_forms;
 pub(crate) mod export_forms;
+pub(crate) mod file_info_form;
 pub(crate) mod find_forms;
 pub(crate) mod frame_forms;
 pub(crate) mod framework;
@@ -3320,61 +3321,28 @@ pub fn open_document_setup(app: &mut DesignApp) {
     app.ui.dialog = Some(d);
 }
 
-/// The fields of File › File Info, in the order the dialog shows them, with their labels.
-const FILE_INFO_FIELDS: [(&str, &str); 6] = [
-    ("documentTitle", "Document Title:"),
-    ("author", "Author:"),
-    ("description", "Description:"),
-    ("keywords", "Keywords:"),
-    ("copyrightNotice", "Copyright Notice:"),
-    ("copyrightInfoUrl", "Copyright Info URL:"),
-];
-
-/// File › File Info, filled from the document. Keywords show as one line, separated by semicolons.
 pub fn open_file_info(app: &mut DesignApp) {
     let Ok(cur) = app.session.execute("file.info.get", &json!({})) else { return };
-    let mut f = Map::new();
-    for (key, _) in FILE_INFO_FIELDS {
-        let v = match &cur[key] {
-            Value::Array(words) => words.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "),
-            v => v.as_str().unwrap_or_default().to_string(),
-        };
-        f.insert(key.into(), Value::String(v));
-    }
-    // The keywords as shown and as stored: OK sends them only when they were edited, and then a
-    // stored keyword holding a semicolon or comma that is still there whole stays one keyword.
-    let shown = f.get("keywords").cloned().unwrap_or_default();
-    f.insert("keywordsShown".into(), shown);
-    f.insert("keywordsStored".into(), cur["keywords"].clone());
-    // The document the fields belong to, should another one become active before OK.
-    f.insert("uid".into(), json!(app.session.active().map(|doc| doc.uid)));
-    app.ui.dialog = Some(Dialog::new("fileInfo", Value::Object(f)));
+    let uid = app.session.active().map(|doc| doc.uid);
+    app.ui.dialog = Some(Dialog::new("fileInfo", Value::Object(file_info_form::seed_draft(&cur, uid))));
 }
 
-/// File Info's OK: every field the dialog holds, as typed (an empty one clears it); the keywords
-/// only when they were edited. A field that is not text (a keyword list, or `null` from
-/// `ui.dialog.open`) goes to `file.info` as it is. The fields go to the document the dialog was
-/// opened for, even when another one became active meanwhile, and the active document stays
-/// active; when the dialog's document has closed, nothing is stored.
+fn confirm_file_info_dialog(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
+    let r = confirm_file_info(app, &d);
+    if let Err(e) = &r {
+        if let Some(ctx) = &app.egui_ctx {
+            use craft_ui::runtime::access::{Politeness, announce};
+            announce(ctx, e.clone(), Politeness::Assertive);
+        }
+        d.fields.insert("error".into(), json!(e));
+        app.status(e.clone());
+        app.ui.dialog = Some(d);
+    }
+    r
+}
+
 fn confirm_file_info(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
-    let keywords_edited = d.fields.get("keywordsShown").and_then(Value::as_str) != Some(d.s("keywords").as_str());
-    let stored: Vec<String> = match d.fields.get("keywordsStored") {
-        Some(Value::Array(words)) => words.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-        _ => Vec::new(),
-    };
-    let p: Map<String, Value> = FILE_INFO_FIELDS
-        .iter()
-        .filter(|(key, _)| d.fields.contains_key(*key))
-        .filter(|(key, _)| *key != "keywords" || keywords_edited)
-        .map(|(key, _)| {
-            let v = match d.fields.get(*key) {
-                Some(Value::String(s)) if *key == "keywords" => json!(designcraft_doc::file_info::parse_keywords_keeping(s, &stored)),
-                Some(v) => v.clone(),
-                None => Value::Null,
-            };
-            (key.to_string(), v)
-        })
-        .collect();
+    let p = file_info_form::build_command_payload(d)?;
     let uid = d.fields.get("uid").and_then(Value::as_u64);
     let active = app.session.active().map(|doc| doc.uid);
     if uid.is_none() || uid == active {
@@ -3382,7 +3350,6 @@ fn confirm_file_info(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
     }
     let index = |app: &DesignApp, uid: Option<u64>| app.session.documents().iter().position(|doc| Some(doc.uid) == uid);
     let Some(i) = index(app, uid) else { return Ok(Value::Null) };
-    // Switching documents ends the active document's Data Merge preview; it is shown again after.
     let preview = app.session.active().and_then(|doc| doc.preview_record);
     app.run("file.activate", json!({"index": i}))?;
     let r = app.run("file.info", Value::Object(p));
@@ -4646,14 +4613,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
-        "fileInfo" => {
-            let r = confirm_file_info(app, &d);
-            if let Err(e) = &r {
-                app.status(e.clone());
-                app.ui.dialog = Some(d);
-            }
-            r
-        }
+        "fileInfo" => confirm_file_info_dialog(app, d),
         "paragraphStyleOptions" => {
             let mut d = d;
             let r = confirm_paragraph_style_options(app, &mut d);

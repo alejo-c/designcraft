@@ -1,6 +1,6 @@
 use super::common::{tf, to_path};
 use super::images::ImageContentCache;
-use super::metadata::{date_time, export_time, file_info_metadata};
+use super::metadata::{apply_extended_metadata, date_time, export_time, file_info_metadata};
 use super::*;
 
 /// Export `doc` as PDF bytes.
@@ -425,12 +425,19 @@ fn export_with_form_fields(
     }
     bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), opts.standard, &mut warnings)?;
     if opts.standard == Standard::PdfX4 {
+        if let Some(b) = apply_extended_metadata(&bytes, doc, opts.standard, opts.title.as_deref()) {
+            bytes = b;
+        }
         for issue in crate::pdfx::check_pdfx4(&bytes) {
             warnings.push(format!("PDF/X-4: {issue}"));
         }
-    }
-    if opts.standard == Standard::PdfX1a {
-        bytes = crate::pdfx1a::flatten_x1a(&bytes, opts.flatten_dpi, &page_graphics(doc, &sheets), &mut warnings)?;
+    } else {
+        if opts.standard == Standard::PdfX1a {
+            bytes = crate::pdfx1a::flatten_x1a(&bytes, opts.flatten_dpi, &page_graphics(doc, &sheets), &mut warnings)?;
+        }
+        if let Some(b) = apply_extended_metadata(&bytes, doc, opts.standard, opts.title.as_deref()) {
+            bytes = b;
+        }
     }
     if display_doc_title {
         // Apply after standard conversion too: PDF/X-1a writes a new catalog when flattening.
